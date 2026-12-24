@@ -18,9 +18,12 @@ public enum ArchiveAndEncodingHelper {
         )
     )
 
+    public static let defaultMaxExtractedBytes: UInt64 = 200 * 1024 * 1024
+
     private struct ZipInspection: Sendable {
         let entryCount: UInt64
         let hasEncryptedEntry: Bool
+        let declaredUncompressedBytes: UInt64
     }
 
     /// Safely validates ZIP central-directory entries before extracting into a private staging
@@ -28,11 +31,15 @@ public enum ArchiveAndEncodingHelper {
     public static func extractSupportedBillFiles(
         from zipURL: URL,
         password: String?,
-        into destinationDir: URL
+        into destinationDir: URL,
+        maxExtractedBytes: UInt64 = defaultMaxExtractedBytes
     ) throws -> [URL] {
         let inspection = try inspectZipCentralDirectory(at: zipURL)
         if inspection.entryCount == 0 {
             throw ArchiveError.emptyArchive
+        }
+        guard inspection.declaredUncompressedBytes <= maxExtractedBytes else {
+            throw ArchiveError.ioFailure("Archive exceeds maximum allowed uncompressed size")
         }
         if inspection.hasEncryptedEntry {
             guard let password, !password.isEmpty else {
@@ -106,6 +113,9 @@ public enum ArchiveAndEncodingHelper {
                 }
                 throw ArchiveError.ioFailure(nsError.localizedDescription)
             }
+            if inspection.hasEncryptedEntry {
+                throw ArchiveError.invalidZipPassword
+            }
             throw ArchiveError.ioFailure("Failed to extract ZIP archive")
         }
 
@@ -113,17 +123,19 @@ public enum ArchiveAndEncodingHelper {
         let stagingPrefix = canonicalStaging.hasSuffix("/") ? canonicalStaging : canonicalStaging + "/"
         guard let enumerator = fm.enumerator(
             at: stagingDir,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
             options: []
         ) else {
             throw ArchiveError.ioFailure("Failed to enumerate extracted archive directory")
         }
 
+        // shortcut: SSZipArchive lacks a streaming byte-cutoff callback, so forged CD sizes are caught post-extract before staging cleanup.
+        var totalExtractedBytes: UInt64 = 0
         var candidates: [(relativePath: String, sourceURL: URL)] = []
         for case let itemURL as URL in enumerator {
             let values: URLResourceValues
             do {
-                values = try itemURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                values = try itemURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             } catch {
                 throw ArchiveError.ioFailure(error.localizedDescription)
             }
@@ -135,6 +147,13 @@ public enum ArchiveAndEncodingHelper {
                 throw ArchiveError.unsafeArchivePath
             }
             guard values.isRegularFile == true else { continue }
+
+            let fileBytes = UInt64(max(0, values.fileSize ?? 0))
+            let (nextTotal, overflow) = totalExtractedBytes.addingReportingOverflow(fileBytes)
+            guard !overflow, nextTotal <= maxExtractedBytes else {
+                throw ArchiveError.ioFailure("Archive exceeds maximum allowed uncompressed size")
+            }
+            totalExtractedBytes = nextTotal
 
             let relativePath = String(canonicalItem.dropFirst(stagingPrefix.count))
             let components = relativePath.split(separator: "/")
@@ -277,7 +296,7 @@ public enum ArchiveAndEncodingHelper {
         }
 
         if totalEntries == 0 {
-            return ZipInspection(entryCount: 0, hasEncryptedEntry: false)
+            return ZipInspection(entryCount: 0, hasEncryptedEntry: false, declaredUncompressedBytes: 0)
         }
         guard cdOffset <= eocdAbsoluteOffset,
               cdSize <= eocdAbsoluteOffset - cdOffset,
@@ -288,6 +307,7 @@ public enum ArchiveAndEncodingHelper {
         let cdData = try readBytes(from: handle, at: cdOffset, count: cdByteCount)
         var cursor = 0
         var hasEncryptedEntry = false
+        var declaredUncompressedBytes: UInt64 = 0
 
         for _ in 0..<totalEntries {
             guard cdData.count - cursor >= 46 else {
@@ -298,6 +318,7 @@ public enum ArchiveAndEncodingHelper {
             }
 
             let flags = cdData.readUInt16LE(at: cursor + 8)
+            let rawUncompressedSize = cdData.readUInt32LE(at: cursor + 24)
             let nameLen = Int(cdData.readUInt16LE(at: cursor + 28))
             let extraLen = Int(cdData.readUInt16LE(at: cursor + 30))
             let commentLen = Int(cdData.readUInt16LE(at: cursor + 32))
@@ -324,6 +345,18 @@ public enum ArchiveAndEncodingHelper {
                 throw ArchiveError.unsafeArchivePath
             }
 
+            let extraStart = nameStart + nameLen
+            let entryUncompressedSize = resolveUncompressedSize(
+                rawSize: rawUncompressedSize,
+                extraField: cdData,
+                extraRange: extraStart..<(extraStart + extraLen)
+            )
+            let (nextDeclared, overflow) = declaredUncompressedBytes.addingReportingOverflow(entryUncompressedSize)
+            guard !overflow else {
+                throw ArchiveError.ioFailure("Archive exceeds maximum allowed uncompressed size")
+            }
+            declaredUncompressedBytes = nextDeclared
+
             if !entryName.hasSuffix("/"), (flags & 0x0001) != 0 {
                 hasEncryptedEntry = true
             }
@@ -331,7 +364,31 @@ public enum ArchiveAndEncodingHelper {
             cursor += recordLen
         }
 
-        return ZipInspection(entryCount: totalEntries, hasEncryptedEntry: hasEncryptedEntry)
+        return ZipInspection(
+            entryCount: totalEntries,
+            hasEncryptedEntry: hasEncryptedEntry,
+            declaredUncompressedBytes: declaredUncompressedBytes
+        )
+    }
+
+    private static func resolveUncompressedSize(
+        rawSize: UInt32,
+        extraField: Data,
+        extraRange: Range<Int>
+    ) -> UInt64 {
+        guard rawSize == UInt32.max else { return UInt64(rawSize) }
+        var extraCursor = extraRange.lowerBound
+        while extraRange.upperBound - extraCursor >= 4 {
+            let headerID = extraField.readUInt16LE(at: extraCursor)
+            let dataSize = Int(extraField.readUInt16LE(at: extraCursor + 2))
+            let payloadStart = extraCursor + 4
+            guard extraRange.upperBound - payloadStart >= dataSize else { break }
+            if headerID == 0x0001, dataSize >= 8 {
+                return extraField.readUInt64LE(at: payloadStart)
+            }
+            extraCursor = payloadStart + dataSize
+        }
+        return UInt64(rawSize)
     }
 
     private static func findEndOfCentralDirectory(in tailData: Data) -> Int? {

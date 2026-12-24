@@ -414,3 +414,77 @@ private func makeRawStoreZip(
         _ = try ArchiveAndEncodingHelper.decodeText(from: Data([0x00, 0x01, 0xFF, 0xFE]))
     }
 }
+
+@Test func zipCryptoArchivePasswordValidationAndSizeCapEnforcement() throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    // (a) ZipCrypto (AES: false) encrypted archive with wrong & right password.
+    let cryptoZipURL = dir.appendingPathComponent("zipcrypto.zip")
+    let payload = Data("交易时间,商品说明,金额\n2026-01-02 09:30:00,早餐,12.50\n".utf8)
+    let writer = SSZipArchive(path: cryptoZipURL.path)
+    #expect(writer.open())
+    #expect(writer.write(payload, filename: "alipay.csv", compressionLevel: -1, password: "pw", aes: false))
+    #expect(writer.close())
+
+    let destDir = dir.appendingPathComponent("crypto-dest", isDirectory: true)
+    try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+    #expect(throws: ArchiveError.invalidZipPassword) {
+        _ = try ArchiveAndEncodingHelper.extractSupportedBillFiles(
+            from: cryptoZipURL,
+            password: "wrong",
+            into: destDir
+        )
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: destDir.path).isEmpty)
+
+    let extracted = try ArchiveAndEncodingHelper.extractSupportedBillFiles(
+        from: cryptoZipURL,
+        password: "pw",
+        into: destDir
+    )
+    #expect(extracted.map(\.lastPathComponent) == ["alipay.csv"])
+    #expect(try Data(contentsOf: extracted[0]) == payload)
+
+    // (b) Exceeding maxExtractedBytes throws .ioFailure with zero leaked files.
+    let bombZipURL = dir.appendingPathComponent("large.zip")
+    let largePayload = Data(repeating: 0x41, count: 2048)
+    try makeRawStoreZip(entries: [
+        (name: "bill.csv", content: largePayload, externalAttributes: 0)
+    ]).write(to: bombZipURL)
+
+    let capDest = dir.appendingPathComponent("cap-dest", isDirectory: true)
+    #expect(throws: ArchiveError.ioFailure("Archive exceeds maximum allowed uncompressed size")) {
+        _ = try ArchiveAndEncodingHelper.extractSupportedBillFiles(
+            from: bombZipURL,
+            password: nil,
+            into: capDest,
+            maxExtractedBytes: 1024
+        )
+    }
+    #expect(!FileManager.default.fileExists(atPath: capDest.path))
+
+    // (c) Forged central directory size (declares 10 bytes, actually contains 2048) is still rejected post-extract.
+    var forgedData = try Data(contentsOf: bombZipURL)
+    let cdSignature = Data([0x50, 0x4B, 0x01, 0x02])
+    let cdRange = try #require(forgedData.range(of: cdSignature))
+    let forgedSize = UInt32(10).littleEndian
+    Swift.withUnsafeBytes(of: forgedSize) { bytes in
+        for i in 0..<4 {
+            forgedData[cdRange.lowerBound + 24 + i] = bytes[i]
+        }
+    }
+    let forgedZipURL = dir.appendingPathComponent("forged.zip")
+    try forgedData.write(to: forgedZipURL)
+    try FileManager.default.createDirectory(at: capDest, withIntermediateDirectories: true)
+
+    #expect(throws: ArchiveError.ioFailure("Archive exceeds maximum allowed uncompressed size")) {
+        _ = try ArchiveAndEncodingHelper.extractSupportedBillFiles(
+            from: forgedZipURL,
+            password: nil,
+            into: capDest,
+            maxExtractedBytes: 1024
+        )
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: capDest.path).isEmpty)
+}
