@@ -36,40 +36,17 @@ struct RootTabView: View {
             }
 
             Tab("资产", systemImage: "creditcard.fill") {
-                NavigationStack {
-                    ContentUnavailableView(
-                        "资产",
-                        systemImage: "creditcard.fill",
-                        description: Text("账户、信用卡账期与待报销将在后续任务接入")
-                    )
-                    .navigationTitle("资产")
+                AssetsTabView { mode in
+                    quickEntryContext = QuickEntryLaunchContext(mode: mode)
                 }
             }
 
             Tab("洞察", systemImage: "chart.pie.fill") {
-                NavigationStack {
-                    ContentUnavailableView(
-                        "洞察",
-                        systemImage: "chart.pie.fill",
-                        description: Text("月度报表、预算与薪资统计将在后续任务接入")
-                    )
-                    .navigationTitle("洞察")
-                }
+                InsightsTabView()
             }
 
             Tab("我的", systemImage: "person.crop.circle") {
-                NavigationStack {
-                    ContentUnavailableView(
-                        "我的",
-                        systemImage: "person.crop.circle",
-                        description: Text(
-                            environment.externalBackupCoordinator.hasBoundFolder
-                                ? "已绑定外部备份目录"
-                                : "备份、恢复与偏好设置将在后续任务接入"
-                        )
-                    )
-                    .navigationTitle("我的")
-                }
+                SettingsTabView()
             }
         }
         .sheet(item: $quickEntryContext) { context in
