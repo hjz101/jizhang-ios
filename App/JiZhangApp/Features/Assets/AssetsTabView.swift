@@ -22,6 +22,7 @@ struct AssetsTabView: View {
     @State private var showSalaryProfile = false
     @State private var calibratedSnapshot: AccountBalanceSnapshot?
     @State private var activeWorkProfileCount: Int = 0
+    @State private var workUnloggedTodayCount: Int = 0
     @State private var primaryWorkProfile: WorkProfile?
     @State private var primaryWorkSummary: MonthlyWorkSummary?
     @State private var primaryWorkTodayLog: WorkLog?
@@ -456,6 +457,9 @@ struct AssetsTabView: View {
         } label: {
             if let profile = primaryWorkProfile {
                 let statusBadge: (text: String, color: Color) = {
+                    if activeWorkProfileCount > 1 && workUnloggedTodayCount > 0 {
+                        return ("待打卡 \(workUnloggedTodayCount) 项", .orange)
+                    }
                     guard let todayLog = primaryWorkTodayLog else {
                         return ("今日未打卡", .orange)
                     }
@@ -850,16 +854,20 @@ struct AssetsTabView: View {
                     includeInactive: false
                 )
                 activeWorkProfileCount = activeProfiles.count
+                let today = WorkHoursFormat.todayWorkDate()
+                workUnloggedTodayCount = try environment.workLogRepository.unloggedActiveProfiles(
+                    ledgerID: ledgerID,
+                    workDate: today
+                ).count
                 if let profile = activeProfiles.first {
                     primaryWorkProfile = profile
                     let currentYM = WorkHoursFormat.currentYearMonth()
-                    primaryWorkSummary = try? environment.workLogRepository.monthlySummary(
+                    primaryWorkSummary = try environment.workLogRepository.monthlySummary(
                         profileID: profile.id,
                         year: currentYM.year,
                         month: currentYM.month
                     )
-                    let today = WorkHoursFormat.todayWorkDate()
-                    primaryWorkTodayLog = try? environment.workLogRepository.listLogs(
+                    primaryWorkTodayLog = try environment.workLogRepository.listLogs(
                         profileID: profile.id,
                         fromDate: today,
                         toDate: today
@@ -871,6 +879,7 @@ struct AssetsTabView: View {
                 }
             } else {
                 activeWorkProfileCount = 0
+                workUnloggedTodayCount = 0
                 primaryWorkProfile = nil
                 primaryWorkSummary = nil
                 primaryWorkTodayLog = nil

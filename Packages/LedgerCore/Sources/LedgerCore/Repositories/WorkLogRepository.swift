@@ -486,16 +486,22 @@ public struct WorkLogRepository: Sendable {
                     actualHourlyByProfileMinor = nil
                 }
 
-                let salaryRecord = try SalaryRecord
-                    .filter(
-                        Column("ledger_id") == profile.ledgerID.uuidString
-                            && Column("year_month") == yearMonth
-                            && Column("deleted_at") == nil
-                    )
-                    .order(Column("pay_date_ms").desc, Column("id").asc)
-                    .fetchOne(db)
-                matchedNetPayMinor = salaryRecord?.netPayMinor
-                if let netPay = salaryRecord?.netPayMinor, totalLoggedMinutes > 0 {
+                matchedNetPayMinor = try Int64.fetchOne(
+                    db,
+                    sql: """
+                    SELECT salary_records.net_pay_minor
+                    FROM salary_records
+                    INNER JOIN accounts ON accounts.id = salary_records.salary_account_id
+                    WHERE salary_records.ledger_id = ?
+                      AND salary_records.year_month = ?
+                      AND salary_records.deleted_at IS NULL
+                      AND UPPER(accounts.currency_code) = ?
+                    ORDER BY salary_records.pay_date_ms DESC, salary_records.id ASC
+                    LIMIT 1
+                    """,
+                    arguments: [profile.ledgerID.uuidString, yearMonth, profile.currencyCode.uppercased()]
+                )
+                if let netPay = matchedNetPayMinor, totalLoggedMinutes > 0 {
                     actualHourlyByNetPayMinor = try Self.roundedMinorUnits(
                         Decimal(netPay) * Self.minutesPerHour / Decimal(totalLoggedMinutes)
                     )
@@ -600,7 +606,14 @@ public struct WorkLogRepository: Sendable {
                 logsToSettle.append(log)
             }
 
-            let resolvedCategoryID = try input.categoryID ?? fetchSalaryCategoryID(in: db, ledgerID: profile.ledgerID)
+            let resolvedCategoryID: UUID?
+            if let categoryID = input.categoryID {
+                resolvedCategoryID = categoryID
+            } else if input.defaultToSalaryCategory {
+                resolvedCategoryID = try fetchSalaryCategoryID(in: db, ledgerID: profile.ledgerID)
+            } else {
+                resolvedCategoryID = nil
+            }
             let tx = try txRepo.createIncome(
                 in: db,
                 CreateIncomeInput(

@@ -963,7 +963,7 @@ public struct TransactionRepository: Sendable {
                 if settledWorkLogCount > 0 {
                     guard input.amountMinor == tx.amountMinor,
                           input.accountID == tx.accountID else {
-                        throw TransactionValidationError.cannotModifyAmountsOnReferencedExpense(tx.id)
+                        throw TransactionValidationError.cannotModifySettledWorkIncome(tx.id)
                     }
                 }
                 let account = try fetchActiveAccount(in: db, ledgerID: tx.ledgerID, accountID: input.accountID)

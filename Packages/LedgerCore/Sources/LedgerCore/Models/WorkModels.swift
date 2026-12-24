@@ -297,6 +297,7 @@ public struct SettleWorkLogsInput: Sendable, Equatable {
     public let logIDs: [UUID]
     public let accountID: UUID
     public let categoryID: UUID?
+    public let defaultToSalaryCategory: Bool
     public let occurredAtMs: Int64
     public let actorID: UUID
 
@@ -305,6 +306,7 @@ public struct SettleWorkLogsInput: Sendable, Equatable {
         logIDs: [UUID],
         accountID: UUID,
         categoryID: UUID? = nil,
+        defaultToSalaryCategory: Bool = true,
         occurredAtMs: Int64,
         actorID: UUID
     ) {
@@ -312,6 +314,7 @@ public struct SettleWorkLogsInput: Sendable, Equatable {
         self.logIDs = logIDs
         self.accountID = accountID
         self.categoryID = categoryID
+        self.defaultToSalaryCategory = defaultToSalaryCategory
         self.occurredAtMs = occurredAtMs
         self.actorID = actorID
     }

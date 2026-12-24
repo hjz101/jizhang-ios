@@ -26,6 +26,7 @@ enum StagedBillImportStore: Sendable {
     private static let xlsxType = UTType("org.openxmlformats.spreadsheetml.sheet")
         ?? UTType(filenameExtension: "xlsx")
     private static let maxStemCharacterCount = 64
+    private static let maxStemUTF8Bytes = 200
 
     static func rootDirectory(fileManager: FileManager = .default) throws -> URL {
         let appSupportURL = try fileManager.url(
@@ -114,22 +115,15 @@ enum StagedBillImportStore: Sendable {
             .deletingPathExtension
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let safeExtension: String
-        if supportedExtensions.contains(rawExtension) {
-            safeExtension = rawExtension
-        } else if let inferred = inferredExtension(from: contentType) {
-            safeExtension = inferred
-        } else if isASCIIAlphanumericExtension(rawExtension) {
-            safeExtension = rawExtension
-        } else {
-            safeExtension = fallbackExtension
-        }
+        let safeExtension = supportedExtensions.contains(rawExtension)
+            ? rawExtension
+            : fallbackExtension
 
         let safeStemBase: String
         if rawStem.isEmpty || rawStem == "." || rawStem == ".." || rawStem.contains("..") {
             safeStemBase = "bill"
         } else {
-            safeStemBase = String(rawStem.prefix(maxStemCharacterCount))
+            safeStemBase = truncateStem(rawStem)
         }
 
         return "\(safeStemBase).\(safeExtension)"
@@ -243,7 +237,6 @@ enum StagedBillImportStore: Sendable {
         if contentType.conforms(to: .commaSeparatedText) { return "csv" }
         if contentType.conforms(to: .pdf) { return "pdf" }
         if let xlsxType, contentType.conforms(to: xlsxType) { return "xlsx" }
-        if contentType.conforms(to: .spreadsheet) { return "xlsx" }
         if let preferred = contentType.preferredFilenameExtension?.lowercased(),
            supportedExtensions.contains(preferred) {
             return preferred
@@ -251,11 +244,20 @@ enum StagedBillImportStore: Sendable {
         return nil
     }
 
-    private static func isASCIIAlphanumericExtension(_ ext: String) -> Bool {
-        guard (1...8).contains(ext.count) else { return false }
-        return ext.unicodeScalars.allSatisfy { scalar in
-            (48...57).contains(scalar.value) || (97...122).contains(scalar.value)
+    private static func truncateStem(_ stem: String) -> String {
+        var result = ""
+        var utf8Bytes = 0
+        var charCount = 0
+        for character in stem {
+            guard charCount < maxStemCharacterCount else { break }
+            let charBytes = character.utf8.count
+            guard utf8Bytes + charBytes <= maxStemUTF8Bytes else { break }
+            result.append(character)
+            utf8Bytes += charBytes
+            charCount += 1
         }
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "bill" : trimmed
     }
 
     private static func stagedItemDirectory(containing url: URL, rootURL: URL) -> URL? {

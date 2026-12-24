@@ -813,7 +813,7 @@ private func makeWorkTestContext() throws -> (
     }
 
     // Bidirectional lock 2: changing amount or account on settled income tx fails
-    #expect(throws: TransactionValidationError.cannotModifyAmountsOnReferencedExpense(settlement.transaction.id)) {
+    #expect(throws: TransactionValidationError.cannotModifySettledWorkIncome(settlement.transaction.id)) {
         _ = try env.txRepo.updateTransaction(
             UpdateTransactionInput(
                 transactionID: settlement.transaction.id,
@@ -826,7 +826,7 @@ private func makeWorkTestContext() throws -> (
             )
         )
     }
-    #expect(throws: TransactionValidationError.cannotModifyAmountsOnReferencedExpense(settlement.transaction.id)) {
+    #expect(throws: TransactionValidationError.cannotModifySettledWorkIncome(settlement.transaction.id)) {
         _ = try env.txRepo.updateTransaction(
             UpdateTransactionInput(
                 transactionID: settlement.transaction.id,
@@ -870,6 +870,113 @@ private func makeWorkTestContext() throws -> (
     )
     #expect(editedLog1.id == log1.id)
     try env.workRepo.softDeleteLog(id: log2.id)
+}
+
+@Test func monthlySummaryIgnoresCrossCurrencySalaryRecord() throws {
+    let env = try makeWorkTestContext()
+    let usdAccount = try env.accountRepo.createAccount(
+        CreateAccountInput(
+            ledgerID: env.ctx.ledgerID,
+            name: "美元工资卡",
+            type: .debitCard,
+            currencyCode: "USD",
+            actorID: env.ctx.userID
+        )
+    )
+    let usdProfile = try env.workRepo.createProfile(
+        CreateWorkProfileInput(
+            ledgerID: env.ctx.ledgerID,
+            name: "海外远程主业",
+            payMode: .monthly,
+            currencyCode: "USD",
+            monthlySalaryMinor: 600_000,
+            standardMonthlyMinutes: 9_600
+        )
+    )
+    _ = try env.workRepo.upsertLog(
+        UpsertWorkLogInput(profileID: usdProfile.id, workDate: "2026-12-01", regularMinutes: 480)
+    )
+    _ = try env.salaryRepo.recordSalarySlip(
+        RecordSalarySlipInput(
+            ledgerID: env.ctx.ledgerID,
+            yearMonth: "2026-12",
+            payDateMs: 1_796_083_200_000,
+            salaryAccountID: env.cnyAccount.id,
+            baseSalaryMinor: 2_000_000,
+            actorID: env.ctx.userID
+        )
+    )
+
+    let crossCurrencySummary = try env.workRepo.monthlySummary(profileID: usdProfile.id, year: 2026, month: 12)
+    #expect(crossCurrencySummary.matchedNetPayMinor == nil)
+    #expect(crossCurrencySummary.actualHourlyByNetPayMinor == nil)
+
+    _ = try env.workRepo.upsertLog(
+        UpsertWorkLogInput(profileID: usdProfile.id, workDate: "2027-01-05", regularMinutes: 480)
+    )
+    _ = try env.salaryRepo.recordSalarySlip(
+        RecordSalarySlipInput(
+            ledgerID: env.ctx.ledgerID,
+            yearMonth: "2027-01",
+            payDateMs: 1_799_107_200_000,
+            salaryAccountID: usdAccount.id,
+            baseSalaryMinor: 500_000,
+            actorID: env.ctx.userID
+        )
+    )
+
+    let sameCurrencySummary = try env.workRepo.monthlySummary(profileID: usdProfile.id, year: 2027, month: 1)
+    #expect(sameCurrencySummary.matchedNetPayMinor == 500_000)
+    #expect(sameCurrencySummary.actualHourlyByNetPayMinor == 62_500)
+}
+
+@Test func settleWorkLogsRespectsDefaultToSalaryCategoryFlag() throws {
+    let env = try makeWorkTestContext()
+    let hourlyProfile = try env.workRepo.createProfile(
+        CreateWorkProfileInput(
+            ledgerID: env.ctx.ledgerID,
+            name: "兼职咨询",
+            payMode: .hourly,
+            currencyCode: "CNY",
+            hourlyRateMinor: 20_000,
+            defaultAccountID: env.cnyAccount.id
+        )
+    )
+    let log1 = try env.workRepo.upsertLog(
+        UpsertWorkLogInput(profileID: hourlyProfile.id, workDate: "2026-12-01", regularMinutes: 60)
+    )
+    let log2 = try env.workRepo.upsertLog(
+        UpsertWorkLogInput(profileID: hourlyProfile.id, workDate: "2026-12-02", regularMinutes: 60)
+    )
+    let salaryCategory = try env.ledgerRepo.listCategories(ledgerID: env.ctx.ledgerID, direction: .income)
+        .first { $0.name == "工资" }
+    #expect(salaryCategory != nil)
+
+    let uncategorized = try env.workRepo.settleWorkLogs(
+        SettleWorkLogsInput(
+            profileID: hourlyProfile.id,
+            logIDs: [log1.id],
+            accountID: env.cnyAccount.id,
+            categoryID: nil,
+            defaultToSalaryCategory: false,
+            occurredAtMs: 1_796_256_000_000,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(uncategorized.transaction.categoryID == nil)
+
+    let defaulted = try env.workRepo.settleWorkLogs(
+        SettleWorkLogsInput(
+            profileID: hourlyProfile.id,
+            logIDs: [log2.id],
+            accountID: env.cnyAccount.id,
+            categoryID: nil,
+            defaultToSalaryCategory: true,
+            occurredAtMs: 1_796_342_400_000,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(defaulted.transaction.categoryID == salaryCategory?.id)
 }
 
 @Test func unloggedActiveProfilesAndPersonalLedgerResolution() throws {

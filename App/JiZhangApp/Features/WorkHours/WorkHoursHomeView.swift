@@ -577,7 +577,7 @@ struct WorkHoursHomeView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "banknote.fill")
-                    Text(unsettledLogsCount > 0 ? "一键结薪入账（\(unsettledLogsCount) 条未结）" : "一键结薪入账")
+                    Text(unsettledLogsCount > 0 ? "一键结薪入账（全部未结共 \(unsettledLogsCount) 条）" : "一键结薪入账")
                         .font(.subheadline.weight(.semibold))
                 }
                 .foregroundStyle(unsettledLogsCount > 0 ? .white : .secondary)
@@ -882,6 +882,7 @@ struct WorkHoursHomeView: View {
             loadProfileDetail()
             errorMessage = nil
         } catch {
+            statusMessage = nil
             errorMessage = WorkHoursFormat.errorMessage(for: error)
         }
     }
@@ -922,6 +923,7 @@ struct WorkHoursHomeView: View {
                 : 0
             errorMessage = nil
         } catch {
+            statusMessage = nil
             errorMessage = WorkHoursFormat.errorMessage(for: error)
         }
     }
@@ -992,6 +994,7 @@ struct WorkHoursHomeView: View {
             errorMessage = nil
             loadData()
         } catch {
+            statusMessage = nil
             errorMessage = WorkHoursFormat.errorMessage(for: error)
         }
     }
@@ -1012,6 +1015,7 @@ struct WorkHoursHomeView: View {
             errorMessage = nil
             loadData()
         } catch {
+            statusMessage = nil
             errorMessage = WorkHoursFormat.errorMessage(for: error)
         }
     }
@@ -1035,6 +1039,7 @@ struct WorkHoursHomeView: View {
             }
             loadData()
         } catch {
+            statusMessage = nil
             errorMessage = WorkHoursFormat.errorMessage(for: error)
         }
     }
@@ -1399,6 +1404,7 @@ private struct WorkLogSettlementSheet: View {
                     logIDs: orderedLogIDs,
                     accountID: accountID,
                     categoryID: selectedCategoryID,
+                    defaultToSalaryCategory: false,
                     occurredAtMs: occurredAtMs,
                     actorID: environment.localUserID
                 )
@@ -1419,7 +1425,7 @@ private struct WorkLogSettlementSheet: View {
 // MARK: - Shared Formatting & Exact Decimal Helpers
 
 enum WorkHoursFormat {
-    static let commonCurrencies: [String] = ["CNY", "USD", "HKD", "EUR", "GBP", "JPY"]
+    static let commonCurrencies: [String] = ["CNY", "USD", "HKD", "EUR", "GBP"]
 
     private static let weekdayLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
