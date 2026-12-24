@@ -14,87 +14,94 @@ public struct TransactionRepository: Sendable {
         }
 
         return try database.writer.write { db in
-            try ensureLedgerExists(in: db, ledgerID: input.ledgerID)
-            let account = try fetchActiveAccount(in: db, ledgerID: input.ledgerID, accountID: input.accountID)
+            try createExpense(in: db, input)
+        }
+    }
 
-            if let categoryID = input.categoryID {
-                _ = try fetchActiveCategory(
-                    in: db,
-                    ledgerID: input.ledgerID,
-                    categoryID: categoryID,
-                    expectedDirection: .expense
-                )
-            }
+    func createExpense(in db: Database, _ input: CreateExpenseInput) throws -> TransactionDetail {
+        guard input.amountMinor > 0, input.reimbursableMinor >= 0 else {
+            throw TransactionValidationError.invalidAmount
+        }
+        try ensureLedgerExists(in: db, ledgerID: input.ledgerID)
+        let account = try fetchActiveAccount(in: db, ledgerID: input.ledgerID, accountID: input.accountID)
 
-            let (resolvedReimbursable, isSplit, validatedSplits) = try validateExpenseSplits(
+        if let categoryID = input.categoryID {
+            _ = try fetchActiveCategory(
                 in: db,
                 ledgerID: input.ledgerID,
-                amountMinor: input.amountMinor,
-                reimbursableMinor: input.reimbursableMinor,
-                splits: input.splits
+                categoryID: categoryID,
+                expectedDirection: .expense
             )
+        }
 
-            let nowMs = currentTimestampMs()
-            let tx = Transaction(
+        let (resolvedReimbursable, isSplit, validatedSplits) = try validateExpenseSplits(
+            in: db,
+            ledgerID: input.ledgerID,
+            amountMinor: input.amountMinor,
+            reimbursableMinor: input.reimbursableMinor,
+            splits: input.splits
+        )
+
+        let nowMs = currentTimestampMs()
+        let tx = Transaction(
+            ledgerID: input.ledgerID,
+            kind: .expense,
+            amountMinor: input.amountMinor,
+            currencyCode: account.currencyCode,
+            occurredAt: input.occurredAtMs,
+            accountID: account.id,
+            categoryID: input.categoryID,
+            merchant: input.merchant,
+            note: input.note,
+            tagsJSON: input.tagsJSON,
+            reimbursableMinor: resolvedReimbursable,
+            reimbursementStatus: resolvedReimbursable > 0 ? ReimbursementStatus.pending : ReimbursementStatus.none,
+            isSplit: isSplit,
+            createdBy: input.actorID,
+            updatedBy: input.actorID,
+            createdAt: nowMs,
+            updatedAt: nowMs
+        )
+        try tx.insert(db)
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: tx.id,
+            ledgerID: tx.ledgerID,
+            operation: .insert,
+            payloadJSON: encodeSyncPayload(tx),
+            nowMs: nowMs
+        )
+
+        var insertedSplits: [TransactionSplit] = []
+        insertedSplits.reserveCapacity(validatedSplits.count)
+        for splitInput in validatedSplits {
+            let split = TransactionSplit(
                 ledgerID: input.ledgerID,
-                kind: .expense,
-                amountMinor: input.amountMinor,
-                currencyCode: account.currencyCode,
-                occurredAt: input.occurredAtMs,
-                accountID: account.id,
-                categoryID: input.categoryID,
-                merchant: input.merchant,
-                note: input.note,
-                tagsJSON: input.tagsJSON,
-                reimbursableMinor: resolvedReimbursable,
-                reimbursementStatus: resolvedReimbursable > 0 ? ReimbursementStatus.pending : ReimbursementStatus.none,
-                isSplit: isSplit,
+                transactionID: tx.id,
+                categoryID: splitInput.categoryID,
+                amountMinor: splitInput.amountMinor,
+                reimbursableMinor: splitInput.reimbursableMinor,
+                note: splitInput.note,
                 createdBy: input.actorID,
                 updatedBy: input.actorID,
                 createdAt: nowMs,
                 updatedAt: nowMs
             )
-            try tx.insert(db)
+            try split.insert(db)
             try SyncOutboxWriter.record(
                 db,
-                entityType: .transaction,
-                entityID: tx.id,
-                ledgerID: tx.ledgerID,
+                entityType: .transactionSplit,
+                entityID: split.id,
+                ledgerID: split.ledgerID,
                 operation: .insert,
-                payloadJSON: encodeSyncPayload(tx),
+                payloadJSON: encodeSyncPayload(split),
                 nowMs: nowMs
             )
-
-            var insertedSplits: [TransactionSplit] = []
-            insertedSplits.reserveCapacity(validatedSplits.count)
-            for splitInput in validatedSplits {
-                let split = TransactionSplit(
-                    ledgerID: input.ledgerID,
-                    transactionID: tx.id,
-                    categoryID: splitInput.categoryID,
-                    amountMinor: splitInput.amountMinor,
-                    reimbursableMinor: splitInput.reimbursableMinor,
-                    note: splitInput.note,
-                    createdBy: input.actorID,
-                    updatedBy: input.actorID,
-                    createdAt: nowMs,
-                    updatedAt: nowMs
-                )
-                try split.insert(db)
-                try SyncOutboxWriter.record(
-                    db,
-                    entityType: .transactionSplit,
-                    entityID: split.id,
-                    ledgerID: split.ledgerID,
-                    operation: .insert,
-                    payloadJSON: encodeSyncPayload(split),
-                    nowMs: nowMs
-                )
-                insertedSplits.append(split)
-            }
-
-            return TransactionDetail(transaction: tx, splits: insertedSplits)
+            insertedSplits.append(split)
         }
+
+        return TransactionDetail(transaction: tx, splits: insertedSplits)
     }
 
     public func createIncome(_ input: CreateIncomeInput) throws -> Transaction {
@@ -103,46 +110,53 @@ public struct TransactionRepository: Sendable {
         }
 
         return try database.writer.write { db in
-            try ensureLedgerExists(in: db, ledgerID: input.ledgerID)
-            let account = try fetchActiveAccount(in: db, ledgerID: input.ledgerID, accountID: input.accountID)
-            if let categoryID = input.categoryID {
-                _ = try fetchActiveCategory(
-                    in: db,
-                    ledgerID: input.ledgerID,
-                    categoryID: categoryID,
-                    expectedDirection: .income
-                )
-            }
-
-            let nowMs = currentTimestampMs()
-            let tx = Transaction(
-                ledgerID: input.ledgerID,
-                kind: .income,
-                amountMinor: input.amountMinor,
-                currencyCode: account.currencyCode,
-                occurredAt: input.occurredAtMs,
-                accountID: account.id,
-                categoryID: input.categoryID,
-                merchant: input.merchant,
-                note: input.note,
-                tagsJSON: input.tagsJSON,
-                createdBy: input.actorID,
-                updatedBy: input.actorID,
-                createdAt: nowMs,
-                updatedAt: nowMs
-            )
-            try tx.insert(db)
-            try SyncOutboxWriter.record(
-                db,
-                entityType: .transaction,
-                entityID: tx.id,
-                ledgerID: tx.ledgerID,
-                operation: .insert,
-                payloadJSON: encodeSyncPayload(tx),
-                nowMs: nowMs
-            )
-            return tx
+            try createIncome(in: db, input)
         }
+    }
+
+    func createIncome(in db: Database, _ input: CreateIncomeInput) throws -> Transaction {
+        guard input.amountMinor > 0 else {
+            throw TransactionValidationError.invalidAmount
+        }
+        try ensureLedgerExists(in: db, ledgerID: input.ledgerID)
+        let account = try fetchActiveAccount(in: db, ledgerID: input.ledgerID, accountID: input.accountID)
+        if let categoryID = input.categoryID {
+            _ = try fetchActiveCategory(
+                in: db,
+                ledgerID: input.ledgerID,
+                categoryID: categoryID,
+                expectedDirection: .income
+            )
+        }
+
+        let nowMs = currentTimestampMs()
+        let tx = Transaction(
+            ledgerID: input.ledgerID,
+            kind: .income,
+            amountMinor: input.amountMinor,
+            currencyCode: account.currencyCode,
+            occurredAt: input.occurredAtMs,
+            accountID: account.id,
+            categoryID: input.categoryID,
+            merchant: input.merchant,
+            note: input.note,
+            tagsJSON: input.tagsJSON,
+            createdBy: input.actorID,
+            updatedBy: input.actorID,
+            createdAt: nowMs,
+            updatedAt: nowMs
+        )
+        try tx.insert(db)
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: tx.id,
+            ledgerID: tx.ledgerID,
+            operation: .insert,
+            payloadJSON: encodeSyncPayload(tx),
+            nowMs: nowMs
+        )
+        return tx
     }
 
     public func createTransfer(_ input: CreateTransferInput) throws -> Transaction {
@@ -157,38 +171,51 @@ public struct TransactionRepository: Sendable {
         }
 
         return try database.writer.write { db in
-            try ensureLedgerExists(in: db, ledgerID: input.ledgerID)
-            let fromAccount = try fetchActiveAccount(in: db, ledgerID: input.ledgerID, accountID: input.fromAccountID)
-            let toAccount = try fetchActiveAccount(in: db, ledgerID: input.ledgerID, accountID: input.toAccountID)
-
-            let nowMs = currentTimestampMs()
-            let tx = Transaction(
-                ledgerID: input.ledgerID,
-                kind: .transfer,
-                amountMinor: input.amountMinor,
-                feeMinor: input.feeMinor,
-                currencyCode: fromAccount.currencyCode,
-                occurredAt: input.occurredAtMs,
-                accountID: fromAccount.id,
-                counterpartyAccountID: toAccount.id,
-                note: input.note,
-                createdBy: input.actorID,
-                updatedBy: input.actorID,
-                createdAt: nowMs,
-                updatedAt: nowMs
-            )
-            try tx.insert(db)
-            try SyncOutboxWriter.record(
-                db,
-                entityType: .transaction,
-                entityID: tx.id,
-                ledgerID: tx.ledgerID,
-                operation: .insert,
-                payloadJSON: encodeSyncPayload(tx),
-                nowMs: nowMs
-            )
-            return tx
+            try createTransfer(in: db, input)
         }
+    }
+
+    func createTransfer(in db: Database, _ input: CreateTransferInput) throws -> Transaction {
+        guard input.amountMinor > 0, input.feeMinor >= 0 else {
+            throw TransactionValidationError.invalidAmount
+        }
+        guard !input.amountMinor.addingReportingOverflow(input.feeMinor).overflow else {
+            throw TransactionValidationError.invalidAmount
+        }
+        guard input.fromAccountID != input.toAccountID else {
+            throw TransactionValidationError.invalidTransferAccounts
+        }
+        try ensureLedgerExists(in: db, ledgerID: input.ledgerID)
+        let fromAccount = try fetchActiveAccount(in: db, ledgerID: input.ledgerID, accountID: input.fromAccountID)
+        let toAccount = try fetchActiveAccount(in: db, ledgerID: input.ledgerID, accountID: input.toAccountID)
+
+        let nowMs = currentTimestampMs()
+        let tx = Transaction(
+            ledgerID: input.ledgerID,
+            kind: .transfer,
+            amountMinor: input.amountMinor,
+            feeMinor: input.feeMinor,
+            currencyCode: fromAccount.currencyCode,
+            occurredAt: input.occurredAtMs,
+            accountID: fromAccount.id,
+            counterpartyAccountID: toAccount.id,
+            note: input.note,
+            createdBy: input.actorID,
+            updatedBy: input.actorID,
+            createdAt: nowMs,
+            updatedAt: nowMs
+        )
+        try tx.insert(db)
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: tx.id,
+            ledgerID: tx.ledgerID,
+            operation: .insert,
+            payloadJSON: encodeSyncPayload(tx),
+            nowMs: nowMs
+        )
+        return tx
     }
 
     public func createRefund(_ input: CreateRefundInput) throws -> Transaction {
@@ -197,145 +224,152 @@ public struct TransactionRepository: Sendable {
         }
 
         return try database.writer.write { db in
-            guard var parent = try Transaction
-                .filter(Column("id") == input.parentTransactionID.uuidString)
+            try createRefund(in: db, input)
+        }
+    }
+
+    func createRefund(in db: Database, _ input: CreateRefundInput) throws -> Transaction {
+        guard input.amountMinor > 0 else {
+            throw TransactionValidationError.invalidAmount
+        }
+        guard var parent = try Transaction
+            .filter(Column("id") == input.parentTransactionID.uuidString)
+            .fetchOne(db) else {
+            throw TransactionValidationError.transactionNotFound(input.parentTransactionID)
+        }
+        guard parent.deletedAt == nil, parent.kind == .expense else {
+            throw TransactionValidationError.invalidRefundTarget(input.parentTransactionID)
+        }
+
+        let ledgerID = parent.ledgerID
+        let account = try fetchActiveAccount(in: db, ledgerID: ledgerID, accountID: input.accountID)
+
+        var parentSplit: TransactionSplit?
+        if let splitID = input.parentSplitID {
+            guard let split = try TransactionSplit
+                .filter(Column("id") == splitID.uuidString)
                 .fetchOne(db) else {
-                throw TransactionValidationError.transactionNotFound(input.parentTransactionID)
+                throw TransactionValidationError.invalidRefundTarget(splitID)
             }
-            guard parent.deletedAt == nil, parent.kind == .expense else {
-                throw TransactionValidationError.invalidRefundTarget(input.parentTransactionID)
-            }
-
-            let ledgerID = parent.ledgerID
-            let account = try fetchActiveAccount(in: db, ledgerID: ledgerID, accountID: input.accountID)
-
-            var parentSplit: TransactionSplit?
-            if let splitID = input.parentSplitID {
-                guard let split = try TransactionSplit
-                    .filter(Column("id") == splitID.uuidString)
-                    .fetchOne(db) else {
-                    throw TransactionValidationError.invalidRefundTarget(splitID)
-                }
-                guard split.ledgerID == ledgerID else {
-                    throw TransactionValidationError.crossLedgerReference(
-                        expectedLedgerID: ledgerID,
-                        entityID: splitID
-                    )
-                }
-                guard split.deletedAt == nil, split.transactionID == parent.id else {
-                    throw TransactionValidationError.invalidRefundTarget(splitID)
-                }
-                parentSplit = split
-            }
-
-            let parentTotals = try sumActiveRefunds(in: db, parentTransactionID: parent.id)
-            let (newParentRefundTotal, parentOverflow) = parentTotals.amountMinor.addingReportingOverflow(input.amountMinor)
-            guard !parentOverflow else {
-                throw TransactionValidationError.invalidAmount
-            }
-            if newParentRefundTotal > parent.amountMinor && !input.allowOverRefund {
-                throw TransactionValidationError.overRefundRequiresConfirmation(
-                    parentTransactionID: parent.id,
-                    existingRefundMinor: parentTotals.amountMinor,
-                    requestedMinor: input.amountMinor,
-                    limitMinor: parent.amountMinor
+            guard split.ledgerID == ledgerID else {
+                throw TransactionValidationError.crossLedgerReference(
+                    expectedLedgerID: ledgerID,
+                    entityID: splitID
                 )
             }
-
-            let parentPending = max(
-                0,
-                parent.reimbursableMinor
-                    - parent.reimbursedMinor
-                    - parent.writtenOffMinor
-                    - parentTotals.reimbursableOffsetMinor
-            )
-
-            var maxOffset = min(input.amountMinor, parentPending)
-            if let split = parentSplit {
-                let splitTotals = try sumActiveSplitRefunds(in: db, parentSplitID: split.id)
-                let (newSplitRefundTotal, splitOverflow) = splitTotals.amountMinor.addingReportingOverflow(input.amountMinor)
-                guard !splitOverflow else {
-                    throw TransactionValidationError.invalidAmount
-                }
-                if newSplitRefundTotal > split.amountMinor && !input.allowOverRefund {
-                    throw TransactionValidationError.overRefundRequiresConfirmation(
-                        parentTransactionID: parent.id,
-                        existingRefundMinor: splitTotals.amountMinor,
-                        requestedMinor: input.amountMinor,
-                        limitMinor: split.amountMinor
-                    )
-                }
-                let splitPending = max(0, split.reimbursableMinor - splitTotals.reimbursableOffsetMinor)
-                maxOffset = min(maxOffset, splitPending)
+            guard split.deletedAt == nil, split.transactionID == parent.id else {
+                throw TransactionValidationError.invalidRefundTarget(splitID)
             }
+            parentSplit = split
+        }
 
-            let resolvedOffset: Int64
-            if let explicit = input.reimbursableOffsetMinor {
-                guard explicit >= 0, explicit <= maxOffset else {
-                    throw TransactionValidationError.invalidReimbursableOffset(
-                        requestedMinor: explicit,
-                        maxAllowedMinor: maxOffset
-                    )
-                }
-                resolvedOffset = explicit
-            } else {
-                resolvedOffset = maxOffset
-            }
-
-            let nowMs = currentTimestampMs()
-            let refund = Transaction(
-                ledgerID: ledgerID,
-                kind: .refund,
-                amountMinor: input.amountMinor,
-                currencyCode: account.currencyCode,
-                occurredAt: input.occurredAtMs,
-                accountID: account.id,
-                categoryID: parentSplit?.categoryID ?? parent.categoryID,
-                note: input.note,
+        let parentTotals = try sumActiveRefunds(in: db, parentTransactionID: parent.id)
+        let (newParentRefundTotal, parentOverflow) = parentTotals.amountMinor.addingReportingOverflow(input.amountMinor)
+        guard !parentOverflow else {
+            throw TransactionValidationError.invalidAmount
+        }
+        if newParentRefundTotal > parent.amountMinor && !input.allowOverRefund {
+            throw TransactionValidationError.overRefundRequiresConfirmation(
                 parentTransactionID: parent.id,
-                parentSplitID: parentSplit?.id,
-                refundReimbursableOffsetMinor: resolvedOffset,
-                createdBy: input.actorID,
-                updatedBy: input.actorID,
-                createdAt: nowMs,
-                updatedAt: nowMs
+                existingRefundMinor: parentTotals.amountMinor,
+                requestedMinor: input.amountMinor,
+                limitMinor: parent.amountMinor
             )
-            try refund.insert(db)
+        }
+
+        let parentPending = max(
+            0,
+            parent.reimbursableMinor
+                - parent.reimbursedMinor
+                - parent.writtenOffMinor
+                - parentTotals.reimbursableOffsetMinor
+        )
+
+        var maxOffset = min(input.amountMinor, parentPending)
+        if let split = parentSplit {
+            let splitTotals = try sumActiveSplitRefunds(in: db, parentSplitID: split.id)
+            let (newSplitRefundTotal, splitOverflow) = splitTotals.amountMinor.addingReportingOverflow(input.amountMinor)
+            guard !splitOverflow else {
+                throw TransactionValidationError.invalidAmount
+            }
+            if newSplitRefundTotal > split.amountMinor && !input.allowOverRefund {
+                throw TransactionValidationError.overRefundRequiresConfirmation(
+                    parentTransactionID: parent.id,
+                    existingRefundMinor: splitTotals.amountMinor,
+                    requestedMinor: input.amountMinor,
+                    limitMinor: split.amountMinor
+                )
+            }
+            let splitPending = max(0, split.reimbursableMinor - splitTotals.reimbursableOffsetMinor)
+            maxOffset = min(maxOffset, splitPending)
+        }
+
+        let resolvedOffset: Int64
+        if let explicit = input.reimbursableOffsetMinor {
+            guard explicit >= 0, explicit <= maxOffset else {
+                throw TransactionValidationError.invalidReimbursableOffset(
+                    requestedMinor: explicit,
+                    maxAllowedMinor: maxOffset
+                )
+            }
+            resolvedOffset = explicit
+        } else {
+            resolvedOffset = maxOffset
+        }
+
+        let nowMs = currentTimestampMs()
+        let refund = Transaction(
+            ledgerID: ledgerID,
+            kind: .refund,
+            amountMinor: input.amountMinor,
+            currencyCode: account.currencyCode,
+            occurredAt: input.occurredAtMs,
+            accountID: account.id,
+            categoryID: parentSplit?.categoryID ?? parent.categoryID,
+            note: input.note,
+            parentTransactionID: parent.id,
+            parentSplitID: parentSplit?.id,
+            refundReimbursableOffsetMinor: resolvedOffset,
+            createdBy: input.actorID,
+            updatedBy: input.actorID,
+            createdAt: nowMs,
+            updatedAt: nowMs
+        )
+        try refund.insert(db)
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: refund.id,
+            ledgerID: ledgerID,
+            operation: .insert,
+            payloadJSON: encodeSyncPayload(refund),
+            nowMs: nowMs
+        )
+
+        let updatedStatus = computeReimbursementStatus(
+            reimbursable: parent.reimbursableMinor,
+            reimbursed: parent.reimbursedMinor,
+            writtenOff: parent.writtenOffMinor,
+            refundOffset: parentTotals.reimbursableOffsetMinor + resolvedOffset
+        )
+        if parent.reimbursementStatus != updatedStatus {
+            parent.reimbursementStatus = updatedStatus
+            parent.updatedBy = input.actorID
+            parent.updatedAt = nowMs
+            parent.syncVersion += 1
+            try parent.update(db)
             try SyncOutboxWriter.record(
                 db,
                 entityType: .transaction,
-                entityID: refund.id,
+                entityID: parent.id,
                 ledgerID: ledgerID,
-                operation: .insert,
-                payloadJSON: encodeSyncPayload(refund),
+                operation: .update,
+                payloadJSON: encodeSyncPayload(parent),
                 nowMs: nowMs
             )
-
-            let updatedStatus = computeReimbursementStatus(
-                reimbursable: parent.reimbursableMinor,
-                reimbursed: parent.reimbursedMinor,
-                writtenOff: parent.writtenOffMinor,
-                refundOffset: parentTotals.reimbursableOffsetMinor + resolvedOffset
-            )
-            if parent.reimbursementStatus != updatedStatus {
-                parent.reimbursementStatus = updatedStatus
-                parent.updatedBy = input.actorID
-                parent.updatedAt = nowMs
-                parent.syncVersion += 1
-                try parent.update(db)
-                try SyncOutboxWriter.record(
-                    db,
-                    entityType: .transaction,
-                    entityID: parent.id,
-                    ledgerID: ledgerID,
-                    operation: .update,
-                    payloadJSON: encodeSyncPayload(parent),
-                    nowMs: nowMs
-                )
-            }
-
-            return refund
         }
+
+        return refund
     }
 
     public func settleReimbursements(_ input: SettleReimbursementsInput) throws -> Transaction {
