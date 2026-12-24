@@ -821,3 +821,482 @@ func detectSubscriptionCandidatesFindsMonthlyAndWeeklyAndExcludesTrackedOrNoisy(
     #expect(gym.occurrenceCount == 3)
     #expect(gym.estimatedNextDueAt == utcMs(year: 2026, month: 5, day: 31))
 }
+
+@Test("detectAnomalies flags outliers, uses fallback baseline, and ignores refunded or reimbursable expenses")
+func anomalyDetectionFlagsOutliersAndIgnoresRefundedOrReimbursableExpenses() throws {
+    let env = try makeRecurringTestEnv()
+    let insights = InsightsService(database: env.db, calendar: env.calendar)
+    let expenseCategories = try env.ledgerRepo.listCategories(ledgerID: env.ctx.ledgerID, direction: .expense)
+    let shoppingCategory = expenseCategories.first { $0.name == "购物" } ?? env.housingCategory
+
+    // 4 normal dining expenses (¥40 each) in the prior 6-month baseline window (2025-11..2026-04)
+    for (year, month, day, amount) in [
+        (2025, 11, 10, Int64(3_800)),
+        (2026, 1, 12, Int64(4_000)),
+        (2026, 2, 14, Int64(4_000)),
+        (2026, 3, 20, Int64(4_200))
+    ] {
+        _ = try env.txRepo.createExpense(CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debitCard.id,
+            categoryID: env.diningCategory.id,
+            amountMinor: amount,
+            occurredAtMs: utcMs(year: year, month: month, day: day),
+            merchant: "日常快餐",
+            actorID: env.ctx.userID
+        ))
+    }
+
+    // Outlier dining expense in 2026-05 (¥350 vs ¥40 median => 8.75x)
+    let diningOutlier = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 35_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 15),
+        merchant: "高端日料",
+        actorID: env.ctx.userID
+    )).transaction
+
+    // Below ¥200 floor (¥150 is 3.75x baseline) -> must NOT trigger
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 15_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 12),
+        merchant: "双人简餐",
+        actorID: env.ctx.userID
+    ))
+
+    // ¥600 dining expense refunded in full within the SAME month -> 0 anomalies in both modes
+    let sameMonthRefunded = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 60_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 10),
+        merchant: "误扣餐厅",
+        actorID: env.ctx.userID
+    )).transaction
+    _ = try env.txRepo.createRefund(CreateRefundInput(
+        parentTransactionID: sameMonthRefunded.id,
+        accountID: env.debitCard.id,
+        amountMinor: 60_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 11),
+        actorID: env.ctx.userID
+    ))
+
+    // ¥600 dining expense refunded in full in NEXT month (2026-06)
+    let crossMonthRefunded = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 60_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 20),
+        merchant: "跨月退款宴席",
+        actorID: env.ctx.userID
+    )).transaction
+    _ = try env.txRepo.createRefund(CreateRefundInput(
+        parentTransactionID: crossMonthRefunded.id,
+        accountID: env.debitCard.id,
+        amountMinor: 60_000,
+        occurredAtMs: utcMs(year: 2026, month: 6, day: 2),
+        actorID: env.ctx.userID
+    ))
+
+    // ¥600 expense that is 100% reimbursable -> must NOT trigger
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 60_000,
+        reimbursableMinor: 60_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 18),
+        merchant: "公司团建垫付",
+        actorID: env.ctx.userID
+    ))
+
+    // Split ¥600 expense with ¥550 reimbursable and ¥50 personal -> net ¥50 -> must NOT trigger
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: nil,
+        amountMinor: 60_000,
+        splits: [
+            SplitInput(categoryID: env.diningCategory.id, amountMinor: 5_000, reimbursableMinor: 0),
+            SplitInput(categoryID: env.housingCategory.id, amountMinor: 55_000, reimbursableMinor: 55_000)
+        ],
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 19),
+        merchant: "差旅合并支付",
+        actorID: env.ctx.userID
+    ))
+
+    // Shopping has <3 baseline entries, so falls back to overall median (¥40) with 2.5x threshold.
+    // Shopping ¥250 (6.25x overall median >= 2.5x and >= ¥200) -> triggers; note fallback used when merchant is nil.
+    let shoppingOutlier = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: shoppingCategory.id,
+        amountMinor: 25_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 16),
+        note: "电器配件",
+        actorID: env.ctx.userID
+    )).transaction
+
+    // Fully refunded baseline expense (¥500) must not distort baseline median.
+    let refundedBaseline = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: shoppingCategory.id,
+        amountMinor: 50_000,
+        occurredAtMs: utcMs(year: 2026, month: 3, day: 10),
+        merchant: "已退商品",
+        actorID: env.ctx.userID
+    )).transaction
+    _ = try env.txRepo.createRefund(CreateRefundInput(
+        parentTransactionID: refundedBaseline.id,
+        accountID: env.debitCard.id,
+        amountMinor: 50_000,
+        occurredAtMs: utcMs(year: 2026, month: 3, day: 12),
+        actorID: env.ctx.userID
+    ))
+
+    // Under .byOriginalExpenseMonth, cross-month full refund wipes out the ¥600 anomaly.
+    let originalAnomalies = try insights.detectAnomalies(
+        ledgerID: env.ctx.ledgerID,
+        year: 2026,
+        month: 5,
+        refundMode: .byOriginalExpenseMonth
+    )
+    #expect(originalAnomalies.map(\.transactionID) == [diningOutlier.id, shoppingOutlier.id])
+    #expect(originalAnomalies[0].id == diningOutlier.id)
+    #expect(originalAnomalies[0].merchantOrNote == "高端日料")
+    #expect(originalAnomalies[0].categoryID == env.diningCategory.id)
+    #expect(originalAnomalies[0].categoryName == env.diningCategory.name)
+    #expect(originalAnomalies[0].netAmountMinor == 35_000)
+    #expect(originalAnomalies[0].baselineMinor == 4_000)
+    #expect(originalAnomalies[0].multiple == Decimal(string: "8.75")!)
+    #expect(originalAnomalies[0].occurredAt == utcMs(year: 2026, month: 5, day: 15))
+    #expect(!originalAnomalies[0].reason.isEmpty)
+
+    #expect(originalAnomalies[1].merchantOrNote == "电器配件")
+    #expect(originalAnomalies[1].netAmountMinor == 25_000)
+    #expect(originalAnomalies[1].baselineMinor == 4_000)
+    #expect(originalAnomalies[1].multiple == Decimal(string: "6.25")!)
+
+    // Under .byOccurrenceMonth, the June refund is not applied to May, so crossMonthRefunded appears first.
+    let occurrenceAnomalies = try insights.detectAnomalies(
+        ledgerID: env.ctx.ledgerID,
+        year: 2026,
+        month: 5,
+        refundMode: .byOccurrenceMonth
+    )
+    #expect(occurrenceAnomalies.map(\.transactionID) == [crossMonthRefunded.id, diningOutlier.id, shoppingOutlier.id])
+
+    // Verify overall fallback strict 2.5x boundary: add 3 expenses of ¥100 so overall median becomes ¥100.
+    // Then add ¥240 (2.4x < 2.5x) and ¥250 (2.5x == 2.5x) in 住房 (0 baseline items).
+    let freshEnv = try makeRecurringTestEnv()
+    let freshInsights = InsightsService(database: freshEnv.db, calendar: freshEnv.calendar)
+    let freshHousing = try #require(
+        try freshEnv.ledgerRepo.listCategories(ledgerID: freshEnv.ctx.ledgerID, direction: .expense).first { $0.name == "住房" }
+    )
+    for month in [2, 3, 4] {
+        _ = try freshEnv.txRepo.createExpense(CreateExpenseInput(
+            ledgerID: freshEnv.ctx.ledgerID,
+            accountID: freshEnv.debitCard.id,
+            categoryID: freshEnv.diningCategory.id,
+            amountMinor: 10_000,
+            occurredAtMs: utcMs(year: 2026, month: month, day: 5),
+            merchant: "基准消费",
+            actorID: freshEnv.ctx.userID
+        ))
+    }
+    _ = try freshEnv.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: freshEnv.ctx.ledgerID,
+        accountID: freshEnv.debitCard.id,
+        categoryID: freshHousing.id,
+        amountMinor: 24_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 5),
+        merchant: "2.4倍非异常",
+        actorID: freshEnv.ctx.userID
+    ))
+    let boundaryTx = try freshEnv.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: freshEnv.ctx.ledgerID,
+        accountID: freshEnv.debitCard.id,
+        categoryID: freshHousing.id,
+        amountMinor: 25_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 6),
+        merchant: "2.5倍边界异常",
+        actorID: freshEnv.ctx.userID
+    )).transaction
+    let boundaryAnomalies = try freshInsights.detectAnomalies(
+        ledgerID: freshEnv.ctx.ledgerID,
+        year: 2026,
+        month: 5,
+        refundMode: .byOriginalExpenseMonth
+    )
+    #expect(boundaryAnomalies.map(\.transactionID) == [boundaryTx.id])
+    #expect(boundaryAnomalies[0].multiple == Decimal(string: "2.5")!)
+
+    // A ledger with only fully refunded / 100% reimbursable expenses yields zero anomalies.
+    let emptyEnv = try makeRecurringTestEnv()
+    let emptyInsights = InsightsService(database: emptyEnv.db, calendar: emptyEnv.calendar)
+    let fullRefundOnly = try emptyEnv.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: emptyEnv.ctx.ledgerID,
+        accountID: emptyEnv.debitCard.id,
+        categoryID: emptyEnv.diningCategory.id,
+        amountMinor: 60_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 1),
+        merchant: "全额退款",
+        actorID: emptyEnv.ctx.userID
+    )).transaction
+    _ = try emptyEnv.txRepo.createRefund(CreateRefundInput(
+        parentTransactionID: fullRefundOnly.id,
+        accountID: emptyEnv.debitCard.id,
+        amountMinor: 60_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 2),
+        actorID: emptyEnv.ctx.userID
+    ))
+    _ = try emptyEnv.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: emptyEnv.ctx.ledgerID,
+        accountID: emptyEnv.debitCard.id,
+        categoryID: emptyEnv.diningCategory.id,
+        amountMinor: 60_000,
+        reimbursableMinor: 60_000,
+        occurredAtMs: utcMs(year: 2026, month: 5, day: 3),
+        merchant: "全额报销",
+        actorID: emptyEnv.ctx.userID
+    ))
+    #expect(try emptyInsights.detectAnomalies(ledgerID: emptyEnv.ctx.ledgerID, year: 2026, month: 5, refundMode: .byOccurrenceMonth).isEmpty)
+}
+
+@Test("monthlyReview compares Jan against Dec of prior year, ranks category changes, and guards zero denominators")
+func monthlyReviewComputesJanToDecMoMYoYAndZeroIncomeSavingRateNil() throws {
+    let env = try makeRecurringTestEnv()
+    let insights = InsightsService(database: env.db, calendar: env.calendar)
+    let expenseCategories = try env.ledgerRepo.listCategories(ledgerID: env.ctx.ledgerID, direction: .expense)
+    let shoppingCategory = try #require(expenseCategories.first { $0.name == "购物" })
+    let housingCategory = try #require(expenseCategories.first { $0.name == "住房" })
+
+    // Jan 2025: ¥500 dining
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 50_000,
+        occurredAtMs: utcMs(year: 2025, month: 1, day: 10),
+        actorID: env.ctx.userID
+    ))
+
+    // Dec 2025: ¥500 dining + ¥300 shopping = ¥800
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 50_000,
+        occurredAtMs: utcMs(year: 2025, month: 12, day: 8),
+        actorID: env.ctx.userID
+    ))
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: shoppingCategory.id,
+        amountMinor: 30_000,
+        occurredAtMs: utcMs(year: 2025, month: 12, day: 18),
+        actorID: env.ctx.userID
+    ))
+
+    // Jan 2026: ¥400 dining (-¥100), ¥600 shopping (+¥300), ¥500 housing (new, prev=0) = ¥1500; zero income
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 40_000,
+        occurredAtMs: utcMs(year: 2026, month: 1, day: 5),
+        actorID: env.ctx.userID
+    ))
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: shoppingCategory.id,
+        amountMinor: 60_000,
+        occurredAtMs: utcMs(year: 2026, month: 1, day: 15),
+        actorID: env.ctx.userID
+    ))
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: housingCategory.id,
+        amountMinor: 50_000,
+        occurredAtMs: utcMs(year: 2026, month: 1, day: 20),
+        actorID: env.ctx.userID
+    ))
+
+    let review = try insights.monthlyReview(
+        ledgerID: env.ctx.ledgerID,
+        year: 2026,
+        month: 1,
+        refundMode: .byOriginalExpenseMonth
+    )
+    #expect(review.year == 2026)
+    #expect(review.month == 1)
+    #expect(review.currentSummary.yearMonth == "2026-01")
+    #expect(review.currentSummary.netExpenseMinor == 150_000)
+    #expect(review.previousMonthSummary.yearMonth == "2025-12")
+    #expect(review.previousMonthSummary.netExpenseMinor == 80_000)
+    #expect(review.lastYearMonthSummary.yearMonth == "2025-01")
+    #expect(review.lastYearMonthSummary.netExpenseMinor == 50_000)
+
+    #expect(review.momExpenseDeltaMinor == 70_000)
+    #expect(review.momExpenseDeltaRatio == Decimal(string: "0.875")!)
+    #expect(review.yoyExpenseDeltaMinor == 100_000)
+    #expect(review.yoyExpenseDeltaRatio == Decimal(2))
+    #expect(review.savingRate == nil)
+
+    // Ranked by abs(deltaMinor) descending: Housing (+500), Shopping (+300), Dining (-100)
+    #expect(review.topCategoryChanges.map(\.categoryID) == [housingCategory.id, shoppingCategory.id, env.diningCategory.id])
+    #expect(review.topCategoryChanges[0].deltaMinor == 50_000)
+    #expect(review.topCategoryChanges[0].deltaRatio == nil)
+    #expect(review.topCategoryChanges[1].deltaMinor == 30_000)
+    #expect(review.topCategoryChanges[1].deltaRatio == Decimal(1))
+    #expect(review.topCategoryChanges[2].deltaMinor == -10_000)
+    #expect(review.topCategoryChanges[2].deltaRatio == Decimal(string: "-0.2")!)
+
+    // Zero baseline month yields nil ratios without division-by-zero crashes
+    let zeroBaselineReview = try insights.monthlyReview(
+        ledgerID: env.ctx.ledgerID,
+        year: 2025,
+        month: 1,
+        refundMode: .byOriginalExpenseMonth
+    )
+    #expect(zeroBaselineReview.momExpenseDeltaMinor == 50_000)
+    #expect(zeroBaselineReview.momExpenseDeltaRatio == nil)
+    #expect(zeroBaselineReview.yoyExpenseDeltaMinor == 50_000)
+    #expect(zeroBaselineReview.yoyExpenseDeltaRatio == nil)
+    #expect(zeroBaselineReview.savingRate == nil)
+}
+
+@Test("annualReview aggregates full year totals, saving rate, peak month, top categories, and YoY delta")
+func annualReviewAggregatesFullYearTopCategoriesPeakMonthAndYoY() throws {
+    let env = try makeRecurringTestEnv()
+    let insights = InsightsService(database: env.db, calendar: env.calendar)
+    let salaryRepo = SalaryRepository(database: env.db)
+    let housingCategory = try #require(
+        try env.ledgerRepo.listCategories(ledgerID: env.ctx.ledgerID, direction: .expense).first { $0.name == "住房" }
+    )
+    let housingFund = try env.accountRepo.createAccount(
+        CreateAccountInput(
+            ledgerID: env.ctx.ledgerID,
+            name: "公积金",
+            type: .housingFund,
+            initialBalanceMinor: 0,
+            actorID: env.ctx.userID
+        )
+    )
+
+    // 2025 baseline: ¥1,000 total net expense
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 100_000,
+        occurredAtMs: utcMs(year: 2025, month: 6, day: 10),
+        actorID: env.ctx.userID
+    ))
+
+    // 2026 expenses:
+    // Mar: Dining ¥300
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 30_000,
+        occurredAtMs: utcMs(year: 2026, month: 3, day: 10),
+        actorID: env.ctx.userID
+    ))
+    // Jun: Dining ¥500 + Housing ¥700 = ¥1,200 (peak month)
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 50_000,
+        occurredAtMs: utcMs(year: 2026, month: 6, day: 10),
+        actorID: env.ctx.userID
+    ))
+    _ = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: housingCategory.id,
+        amountMinor: 70_000,
+        occurredAtMs: utcMs(year: 2026, month: 6, day: 15),
+        actorID: env.ctx.userID
+    ))
+    // Sep: Dining ¥200, refunded ¥100 in Oct -> net Dining = 300 + 500 + 200 - 100 = ¥900
+    let sepDining = try env.txRepo.createExpense(CreateExpenseInput(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debitCard.id,
+        categoryID: env.diningCategory.id,
+        amountMinor: 20_000,
+        occurredAtMs: utcMs(year: 2026, month: 9, day: 25),
+        actorID: env.ctx.userID
+    )).transaction
+    _ = try env.txRepo.createRefund(CreateRefundInput(
+        parentTransactionID: sepDining.id,
+        accountID: env.debitCard.id,
+        amountMinor: 10_000,
+        occurredAtMs: utcMs(year: 2026, month: 10, day: 5),
+        actorID: env.ctx.userID
+    ))
+
+    // 2026 salary: base ¥20,000, tax ¥1,000, SS ¥2,000, HF personal ¥2,000, HF company ¥2,000
+    // disposable = ¥15,000 (1_500_000), total comp = ¥19,000 (1_900_000)
+    _ = try salaryRepo.recordSalarySlip(
+        RecordSalarySlipInput(
+            ledgerID: env.ctx.ledgerID,
+            yearMonth: "2026-04",
+            payDateMs: utcMs(year: 2026, month: 4, day: 15),
+            salaryAccountID: env.debitCard.id,
+            housingFundAccountID: housingFund.id,
+            baseSalaryMinor: 2_000_000,
+            bonusMinor: 0,
+            taxMinor: 100_000,
+            socialSecurityMinor: 200_000,
+            housingFundPersonalMinor: 200_000,
+            housingFundCompanyMinor: 200_000,
+            actorID: env.ctx.userID
+        )
+    )
+
+    let annual = try insights.annualReview(
+        ledgerID: env.ctx.ledgerID,
+        year: 2026,
+        refundMode: .byOriginalExpenseMonth
+    )
+    #expect(annual.year == 2026)
+    #expect(annual.monthlySummaries.count == 12)
+    #expect(annual.totalNetExpenseMinor == 160_000)
+    #expect(annual.totalDisposableIncomeMinor == 1_500_000)
+    #expect(annual.totalCompensationIncomeMinor == 1_900_000)
+    #expect(annual.netSavingsMinor == 1_340_000)
+    #expect(annual.savingRate == Decimal(1_340_000) / Decimal(1_500_000))
+    #expect(annual.previousYearNetExpenseMinor == 100_000)
+    #expect(annual.yoyExpenseDeltaMinor == 60_000)
+    #expect(annual.yoyExpenseDeltaRatio == Decimal(string: "0.6")!)
+    #expect(annual.peakExpenseMonth?.yearMonth == "2026-06")
+    #expect(annual.peakExpenseMonth?.netExpenseMinor == 120_000)
+    #expect(annual.topCategories.map(\.categoryID) == [env.diningCategory.id, housingCategory.id])
+    #expect(annual.topCategories.map(\.netAmountMinor) == [90_000, 70_000])
+
+    // Empty year yields nil savingRate, nil yoyExpenseDeltaRatio, and nil peakExpenseMonth
+    let emptyAnnual = try insights.annualReview(
+        ledgerID: env.ctx.ledgerID,
+        year: 2022,
+        refundMode: .byOccurrenceMonth
+    )
+    #expect(emptyAnnual.totalNetExpenseMinor == 0)
+    #expect(emptyAnnual.savingRate == nil)
+    #expect(emptyAnnual.yoyExpenseDeltaRatio == nil)
+    #expect(emptyAnnual.peakExpenseMonth == nil)
+    #expect(emptyAnnual.topCategories.isEmpty)
+}
