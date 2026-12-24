@@ -2,6 +2,7 @@ import Foundation
 
 public enum CCBBillParser {
     private static let summaryPrefixes = ["合计", "总计", "小计", "共"]
+    private static let pdfSkipKeywords = ["期末余额", "期初余额", "上期余额", "本期应还", "账户余额", "合计", "小计"]
     private static let debitExpenseCandidates = ["支出", "支出金额", "借方发生额", "借方发生额(元)", "借方发生额（元）", "借方"]
     private static let debitIncomeCandidates = ["收入", "收入金额", "贷方发生额", "贷方发生额(元)", "贷方发生额（元）", "贷方"]
     private static let debitSingleAmountCandidates = ["发生额", "交易金额", "金额(元)", "金额（元）", "金额"]
@@ -48,6 +49,10 @@ public enum CCBBillParser {
             if line.isEmpty {
                 continue
             }
+            if pdfSkipKeywords.contains(where: { line.contains($0) }) {
+                skipped += 1
+                continue
+            }
             guard let parsed = parsePDFLine(line, source: source, dateParser: dateParser) else {
                 skipped += 1
                 continue
@@ -58,8 +63,16 @@ public enum CCBBillParser {
         return BillParsingSupport.makeResult(source: source, records: records, skippedRowCount: skipped)
     }
 
-    static func matches(rows: [[String]]) -> Bool {
-        findCreditHeaderRowIndex(in: rows) != nil || findDebitHeaderRowIndex(in: rows) != nil
+    static func matches(rows: [[String]], preamble: String) -> Bool {
+        if findCreditHeaderRowIndex(in: rows) != nil {
+            return true
+        }
+        if findDebitHeaderRowIndex(in: rows) != nil {
+            return preamble.contains("建设银行")
+                || preamble.contains("建行")
+                || preamble.uppercased().contains("CCB")
+        }
+        return false
     }
 
     static func parseRows(_ rows: [[String]]) throws -> BillParseResult {
@@ -157,10 +170,14 @@ public enum CCBBillParser {
                 }
             } else if let parsed = BillParsingSupport.parseAmount(BillParsingSupport.cellValue(in: row, at: singleAmountCol)) {
                 let dirFlag = BillParsingSupport.cellValue(in: row, at: directionCol)
-                if dirFlag.contains("借") || dirFlag.contains("支") {
+                if dirFlag.contains("不计收支") || dirFlag == "/" {
+                    direction = .neutral
+                } else if dirFlag.contains("借") || dirFlag.contains("支") {
                     direction = .expense
                 } else if dirFlag.contains("贷") || dirFlag.contains("收") {
                     direction = .income
+                } else if directionCol != nil && dirFlag.isEmpty && !parsed.isNegative && !parsed.isPositiveExplicit {
+                    direction = .neutral
                 } else {
                     direction = parsed.isNegative ? .expense : .income
                 }
@@ -224,7 +241,7 @@ public enum CCBBillParser {
             let description = BillParsingSupport.cellValue(in: row, at: descCol)
             let counterparty = counterpartyCol.map { BillParsingSupport.cellValue(in: row, at: $0) } ?? ""
             let isRefund = isRefundText(description) || isRefundText(counterparty)
-            let isRepayment = description.contains("还款") || counterparty.contains("还款")
+            let isRepayment = isRepaymentText(description) || isRepaymentText(counterparty)
             let direction: BillDirection = (parsedAmount.isPositiveExplicit || isRefund || isRepayment)
                 ? .income
                 : .expense
@@ -292,7 +309,7 @@ public enum CCBBillParser {
         guard !description.isEmpty else { return nil }
 
         let isRefund = isRefundText(description)
-        let isRepayment = description.contains("还款")
+        let isRepayment = isRepaymentText(description)
         let direction: BillDirection
         if source == .ccbCredit {
             direction = (parsedAmount.isPositiveExplicit || isRefund || isRepayment) ? .income : .expense
@@ -345,5 +362,12 @@ public enum CCBBillParser {
 
     private static func isRefundText(_ text: String) -> Bool {
         text.contains("退款") || text.contains("退货") || text.contains("冲正")
+    }
+
+    private static func isRepaymentText(_ text: String) -> Bool {
+        guard text.contains("还款") else { return false }
+        return !text.contains("手续费")
+            && !text.contains("利息")
+            && !text.contains("违约金")
     }
 }

@@ -43,6 +43,7 @@ private func writeMinimalXLSX(
     to url: URL,
     rows: [[String]],
     inlineStringCells: Set<String> = [],
+    numberCells: Set<String> = [],
     omitEmptyCells: Bool = true
 ) throws {
     let fm = FileManager.default
@@ -71,6 +72,8 @@ private func writeMinimalXLSX(
             let ref = "\(columnLetters(for: cIdx))\(rowNum)"
             if inlineStringCells.contains(ref) {
                 cellsXML += "<c r=\"\(ref)\" t=\"inlineStr\"><is><t>\(xmlEscape(value))</t></is></c>"
+            } else if numberCells.contains(ref) {
+                cellsXML += "<c r=\"\(ref)\" t=\"n\"><v>\(xmlEscape(value))</v></c>"
             } else {
                 let sIdx = intern(value)
                 cellsXML += "<c r=\"\(ref)\" t=\"s\"><v>\(sIdx)</v></c>"
@@ -485,4 +488,97 @@ private func writeMinimalXLSX(
     #expect(try BillAutoDetector.detectAndParse(fileURL: wechatURL)?.source == .wechat)
     #expect(try BillAutoDetector.detectAndParse(fileURL: alipayURL)?.source == .alipay)
     #expect(try BillAutoDetector.detectAndParse(fileURL: ccbURL)?.source == .ccbCredit)
+
+    // Generic bank CSV with 交易日期 + 金额 but no CCB marker must NOT be claimed as CCB debit.
+    let genericDebitLikeURL = dir.appendingPathComponent("generic_debit_like.csv")
+    try Data("交易日期,借贷方向,金额,商户名称\n2026-12-01,支出,12.50,便利店\n".utf8)
+        .write(to: genericDebitLikeURL)
+    #expect(try BillAutoDetector.detectAndParse(fileURL: genericDebitLikeURL) == nil)
+}
+
+@Test func fixRound1RegressionsForCCBNeutralQuoteRetryPDFAndNumericXLSX() throws {
+    let dir = try makeParserTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    // 1. CCB debit single-amount CSV maps "不计收支" and "/" to .neutral (never .expense).
+    let neutralDebitCSV = [
+        "中国建设银行活期明细",
+        "交易日期,发生额,收/支,对方户名,摘要",
+        "2026-12-05,100.00,不计收支,本人账户,内部转账",
+        "2026-12-06,200.00,/,本人账户,余额宝转入",
+        "2026-12-07,-50.00,借,便利店,消费",
+        "2026-12-08,300.00,贷,公司,奖金"
+    ].joined(separator: "\r\n")
+    let neutralDebitURL = dir.appendingPathComponent("ccb_neutral.csv")
+    try Data(neutralDebitCSV.utf8).write(to: neutralDebitURL)
+    let neutralResult = try BillAutoDetector.detectAndParse(fileURL: neutralDebitURL)
+    #expect(neutralResult?.source == .ccbDebit)
+    #expect(neutralResult?.records.map(\.direction) == [.neutral, .neutral, .expense, .income])
+
+    // 2. CRLF CSV with malformed quote in preamble AND a metadata note mentioning "交易日期"
+    // must preserve preamble rows & headerRowIndex.
+    let quotedPreambleCSV = [
+        "微信支付账单明细：\"测试\"",
+        "注：按交易日期查询结果仅供参考",
+        "交易时间,交易对方,商品,收/支,金额(元),当前状态,交易单号",
+        "2026-12-05 09:15:30,星巴克,美式,支出,¥28.00,支付成功,WC900"
+    ].joined(separator: "\r\n")
+    let quotedURL = dir.appendingPathComponent("quoted_preamble.csv")
+    try Data(quotedPreambleCSV.utf8).write(to: quotedURL)
+    let rows = try BillParsingSupport.readTabularRows(from: quotedURL)
+    #expect(rows.count == 4)
+    #expect(rows[0][0].contains("微信支付"))
+    #expect(rows[2].first == "交易时间")
+    let autoWeChat = try BillAutoDetector.detectAndParse(fileURL: quotedURL)
+    #expect(autoWeChat?.source == .wechat)
+    #expect(autoWeChat?.records.count == 1)
+    let mappedRow = try GenericCSVXLSXParser.parse(
+        fileURL: quotedURL,
+        mapping: GenericColumnMapping(
+            headerRowIndex: 2,
+            dateColumn: "交易时间",
+            amountColumn: "金额(元)",
+            directionColumn: "收/支",
+            counterpartyColumn: "交易对方",
+            descriptionColumn: "商品"
+        )
+    )
+    #expect(mappedRow.records.count == 1)
+    #expect(mappedRow.records[0].amountMinor == 2_800)
+
+    // 3. CCB credit PDF skips summary/balance lines and keeps fee/interest repayment lines as .expense.
+    let creditPDFText = """
+    中国建设银行龙卡信用卡电子账单
+    账单日 2026-12-20  还款日 2027-01-09
+    2026-12-31  期末余额  12,345.67
+    2026-12-01  期初余额  1,000.00
+    2026-12-05  分期还款手续费  18.50
+    2026-12-06  循环利息还款  12.00
+    2026-12-07  逾期还款违约金  50.00
+    2026-12-08  自动还款  1,000.00
+    """
+    let creditPDFResult = try CCBBillParser.parsePDFText(creditPDFText)
+    #expect(creditPDFResult.source == .ccbCredit)
+    #expect(creditPDFResult.records.count == 4)
+    #expect(creditPDFResult.records[0].itemDescription == "分期还款手续费")
+    #expect(creditPDFResult.records[0].direction == .expense)
+    #expect(creditPDFResult.records[0].amountMinor == 1_850)
+    #expect(creditPDFResult.records[1].direction == .expense)
+    #expect(creditPDFResult.records[2].direction == .expense)
+    #expect(creditPDFResult.records[3].direction == .income)
+    #expect(creditPDFResult.records[3].amountMinor == 100_000)
+
+    // 4. Numeric XLSX cells (t="n") with IEEE-754 noise and Excel 1900 serial date parse cleanly.
+    let numXLSXURL = dir.appendingPathComponent("numeric.xlsx")
+    let numRows: [[String]] = [
+        ["微信支付账单明细"],
+        ["交易时间", "交易对方", "商品", "收/支", "金额(元)", "当前状态", "交易单号"],
+        ["46361.38576", "瑞幸咖啡", "拿铁", "支出", "18.500000000000004", "支付成功", "WXNUM1"]
+    ]
+    try writeMinimalXLSX(to: numXLSXURL, rows: numRows, numberCells: ["A3", "E3"])
+    let numResult = try WeChatBillParser.parse(fileURL: numXLSXURL)
+    #expect(numResult.records.count == 1)
+    #expect(numResult.records[0].amountMinor == 1_850)
+    #expect(numResult.records[0].occurredAtMs == shanghaiMs(2026, 12, 5, 9, 15, 30))
+    #expect(BillParsingSupport.parseAmount("18.123") == nil)
 }

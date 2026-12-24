@@ -111,7 +111,7 @@ public enum BillAutoDetector {
             if AlipayBillParser.matches(rows: rows, preamble: preamble) {
                 return try AlipayBillParser.parseRows(rows)
             }
-            if CCBBillParser.matches(rows: rows) {
+            if CCBBillParser.matches(rows: rows, preamble: preamble) {
                 return try CCBBillParser.parseRows(rows)
             }
             return nil
@@ -128,11 +128,18 @@ struct ParsedAmount: Sendable, Equatable {
 }
 
 struct BillDateParser {
+    private let calendar: Calendar
+    private let excelEpoch: Date
     private let formatters: [DateFormatter]
 
     init() {
         let timeZone = TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 8 * 3600)!
-        let calendar = Calendar(identifier: .gregorian)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        self.calendar = calendar
+        self.excelEpoch = calendar.date(
+            from: DateComponents(year: 1899, month: 12, day: 30, hour: 0, minute: 0, second: 0)
+        )!
         let locale = Locale(identifier: "en_US_POSIX")
         let formats = [
             "yyyy-MM-dd HH:mm:ss.SSS",
@@ -166,7 +173,35 @@ struct BillDateParser {
                 return Int64((date.timeIntervalSince1970 * 1000).rounded())
             }
         }
-        return nil
+        return parseExcelSerialDateMs(normalized)
+    }
+
+    private func parseExcelSerialDateMs(_ text: String) -> Int64? {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2,
+              !parts[0].isEmpty,
+              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { ch in ch.isASCII && ch.isNumber } }) else {
+            return nil
+        }
+        guard var serial = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")),
+              serial >= 25_000,
+              serial <= 80_000 else {
+            return nil
+        }
+        var wholeDays = Decimal()
+        NSDecimalRound(&wholeDays, &serial, 0, .down)
+        let fraction = serial - wholeDays
+        var secondsDecimal = fraction * 86_400
+        var roundedSeconds = Decimal()
+        NSDecimalRound(&roundedSeconds, &secondsDecimal, 0, .plain)
+
+        let daysInt = NSDecimalNumber(decimal: wholeDays).intValue
+        let secondsInt = NSDecimalNumber(decimal: roundedSeconds).intValue
+        guard let dayDate = calendar.date(byAdding: .day, value: daysInt, to: excelEpoch),
+              let fullDate = calendar.date(byAdding: .second, value: secondsInt, to: dayDate) else {
+            return nil
+        }
+        return Int64((fullDate.timeIntervalSince1970 * 1000).rounded())
     }
 }
 
@@ -211,22 +246,28 @@ enum BillParsingSupport {
     }
 
     static func parseCSVRows(text: String) throws -> [[String]] {
-        guard !text.trimmingCharacters(in: trimCharacters).isEmpty else {
+        let normalizedText = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        guard !normalizedText.trimmingCharacters(in: trimCharacters).isEmpty else {
             return []
         }
         do {
-            let csv = try EnumeratedCSV(string: text, delimiter: .comma, loadColumns: false)
+            let csv = try EnumeratedCSV(string: normalizedText, delimiter: .comma, loadColumns: false)
             return [csv.header] + csv.rows
         } catch {
             // Real-world Alipay/bank exports sometimes put unescaped quotes in preamble metadata lines.
-            let lines = text.components(separatedBy: .newlines)
+            let lines = normalizedText.components(separatedBy: "\n")
             if let headerLineIndex = lines.firstIndex(where: { line in
-                line.contains("交易时间") || line.contains("交易日期") || line.contains("交易日")
+                line.contains(",") && (
+                    line.contains("交易时间") || line.contains("交易日期") || line.contains("交易日")
+                )
             }) {
                 let sliced = lines[headerLineIndex...].joined(separator: "\n")
                 do {
                     let csv = try EnumeratedCSV(string: sliced, delimiter: .comma, loadColumns: false)
-                    return [csv.header] + csv.rows
+                    let preambleRows = lines[0..<headerLineIndex].map { [$0] }
+                    return preambleRows + [csv.header] + csv.rows
                 } catch let retryError {
                     throw BillParserError.parseFailure(retryError.localizedDescription)
                 }
@@ -406,8 +447,12 @@ enum BillParsingSupport {
 
         guard !value.isEmpty,
               !value.hasPrefix("-"),
-              !value.hasPrefix("+"),
-              let minorUnits = try? Money.parseMinorUnits(value),
+              !value.hasPrefix("+") else {
+            return nil
+        }
+
+        let normalizedMoney = normalizeExcelNumericNoise(value) ?? value
+        guard let minorUnits = try? Money.parseMinorUnits(normalizedMoney),
               minorUnits >= 0 else {
             return nil
         }
@@ -416,6 +461,37 @@ enum BillParsingSupport {
             isNegative: isNegative,
             isPositiveExplicit: isPositiveExplicit
         )
+    }
+
+    private static let floatNoiseTolerance = Decimal(string: "0.0000001", locale: Locale(identifier: "en_US_POSIX"))!
+
+    /// Rounds Excel `t="n"` IEEE-754 artifacts (e.g. `18.500000000000004`) to 2 decimal places
+    /// without silently truncating genuine sub-cent values such as `18.123`.
+    private static func normalizeExcelNumericNoise(_ value: String) -> String? {
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              !parts[0].isEmpty,
+              parts[0].allSatisfy({ $0.isASCII && $0.isNumber }),
+              parts[1].count > 2,
+              parts[1].allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return nil
+        }
+        guard var original = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")),
+              !original.isNaN else {
+            return nil
+        }
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &original, 2, .plain)
+        let diff = original >= rounded ? (original - rounded) : (rounded - original)
+        guard diff <= floatNoiseTolerance else {
+            return nil
+        }
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.usesGroupingSeparator = false
+        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = 2
+        return formatter.string(from: NSDecimalNumber(decimal: rounded))
     }
 
     static func makeResult(
