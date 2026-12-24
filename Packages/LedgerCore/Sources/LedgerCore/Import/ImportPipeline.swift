@@ -201,6 +201,12 @@ public enum ImportPipelineError: Error, Sendable, Equatable {
     case invalidTransferAccounts
     case invalidCategory(UUID)
     case invalidRefundParent(UUID)
+    case overRefundNotAllowed(
+        parentTransactionID: UUID,
+        existingRefundMinor: Int64,
+        requestedMinor: Int64,
+        limitMinor: Int64
+    )
     case missingAccountForRow(UUID)
 }
 
@@ -294,7 +300,7 @@ public struct ImportPipeline: Sendable {
             }
 
             let refundExpenses: [Transaction]
-            let refundedByExpenseID: [UUID: Int64]
+            var refundedByExpenseID: [UUID: Int64]
             if let minTs = timestamps.min(), let maxTs = timestamps.max() {
                 let lower = minTs > Int64.min + Self.refundLookbackMs ? minTs - Self.refundLookbackMs : Int64.min
                 refundExpenses = try Transaction
@@ -363,17 +369,7 @@ public struct ImportPipeline: Sendable {
                 var suggestedRefundParentID: UUID?
 
                 if isRefundCandidate {
-                    if let parent = Self.bestRefundParent(
-                        for: record,
-                        expenses: refundExpenses,
-                        refundedByExpenseID: refundedByExpenseID
-                    ) {
-                        suggestedAction = .refund
-                        suggestedRefundParentID = parent.id
-                        suggestedCategoryID = parent.categoryID
-                    } else {
-                        suggestedAction = .income
-                    }
+                    suggestedAction = .refund
                 } else if isTransferCandidate {
                     suggestedAction = .transfer
                 } else {
@@ -384,6 +380,46 @@ public struct ImportPipeline: Sendable {
                         suggestedAction = .income
                     case .neutral:
                         suggestedAction = .transfer
+                    }
+                }
+
+                var duplicateStatus: ImportDuplicateStatus = .unique
+                if let extID = record.externalTxID,
+                   existingExternalIDs.contains(extID) || seenExternalIDs.contains(extID) {
+                    duplicateStatus = .exactDuplicate
+                    exactDuplicateCount += 1
+                } else {
+                    if let extID = record.externalTxID {
+                        seenExternalIDs.insert(extID)
+                    }
+                    if Self.hasFuzzyDuplicate(
+                        for: record,
+                        suggestedAction: suggestedAction,
+                        isRefundCandidate: isRefundCandidate,
+                        candidates: fuzzyCandidates
+                    ) {
+                        duplicateStatus = .suspectedDuplicate
+                        suspectedDuplicateCount += 1
+                    }
+                }
+
+                if isRefundCandidate {
+                    if let parent = Self.bestRefundParent(
+                        for: record,
+                        expenses: refundExpenses,
+                        refundedByExpenseID: refundedByExpenseID
+                    ) {
+                        suggestedAction = .refund
+                        suggestedRefundParentID = parent.id
+                        suggestedCategoryID = parent.categoryID
+                        // Reserve only non-duplicate refunds so one batch cannot over-allocate a parent expense.
+                        if duplicateStatus == .unique {
+                            let (nextTotal, overflow) = (refundedByExpenseID[parent.id] ?? 0)
+                                .addingReportingOverflow(record.amountMinor)
+                            refundedByExpenseID[parent.id] = overflow ? Int64.max : nextTotal
+                        }
+                    } else {
+                        suggestedAction = .income
                     }
                 }
 
@@ -416,26 +452,6 @@ public struct ImportPipeline: Sendable {
                     suggestedAccountID = ruleDefaultAccountID
                         ?? Self.matchAccount(hint: record.paymentMethod, in: accounts)?.id
                         ?? validDefaultAccountID
-                }
-
-                var duplicateStatus: ImportDuplicateStatus = .unique
-                if let extID = record.externalTxID,
-                   existingExternalIDs.contains(extID) || seenExternalIDs.contains(extID) {
-                    duplicateStatus = .exactDuplicate
-                    exactDuplicateCount += 1
-                } else {
-                    if let extID = record.externalTxID {
-                        seenExternalIDs.insert(extID)
-                    }
-                    if Self.hasFuzzyDuplicate(
-                        for: record,
-                        suggestedAction: suggestedAction,
-                        isRefundCandidate: isRefundCandidate,
-                        candidates: fuzzyCandidates
-                    ) {
-                        duplicateStatus = .suspectedDuplicate
-                        suspectedDuplicateCount += 1
-                    }
                 }
 
                 previewRows.append(
@@ -733,6 +749,16 @@ public struct ImportPipeline: Sendable {
                         }
 
                         let existingTotals = try Self.sumActiveRefunds(in: db, parentTransactionID: parent.id)
+                        let (newTotalRefunded, refundOverflow) = existingTotals.amountMinor
+                            .addingReportingOverflow(row.raw.amountMinor)
+                        guard !refundOverflow, newTotalRefunded <= parent.amountMinor else {
+                            throw ImportPipelineError.overRefundNotAllowed(
+                                parentTransactionID: parent.id,
+                                existingRefundMinor: existingTotals.amountMinor,
+                                requestedMinor: row.raw.amountMinor,
+                                limitMinor: parent.amountMinor
+                            )
+                        }
                         let parentPending = max(
                             0,
                             parent.reimbursableMinor
@@ -937,7 +963,13 @@ public struct ImportPipeline: Sendable {
                 }
             }
 
-            for var tx in others {
+            for staleTx in others {
+                // Re-fetch so parent status/syncVersion updated by the refunds loop above is preserved.
+                guard var tx = try Transaction
+                    .filter(Column("id") == staleTx.id.uuidString && Column("deleted_at") == nil)
+                    .fetchOne(db) else {
+                    continue
+                }
                 if tx.kind == .expense {
                     let activeRefundCount = try Transaction
                         .filter(
@@ -1055,12 +1087,12 @@ public struct ImportPipeline: Sendable {
     }
 
     private static func isRefundCandidate(_ raw: RawBillRecord) -> Bool {
+        // Original expense rows (e.g. "已全额退款" status or "退货运费险" items) must remain expenses.
+        guard raw.direction != .expense else { return false }
         if raw.isRefundHint { return true }
         if raw.rawStatus.map({ containsAny($0, keywords: refundKeywords) }) == true {
             return true
         }
-        // Avoid classifying expense purchases like "退货险" as refunds.
-        guard raw.direction != .expense else { return false }
         return containsAny(raw.counterparty, keywords: refundKeywords)
             || containsAny(raw.itemDescription, keywords: refundKeywords)
     }
@@ -1140,9 +1172,11 @@ public struct ImportPipeline: Sendable {
                 } else if expMerchant.contains(rawMerchant) || rawMerchant.contains(expMerchant) {
                     rank = 1
                 } else {
-                    rank = 0
+                    continue
                 }
             } else {
+                // Without merchant info on both sides, only link an exact remaining-amount match.
+                guard remaining == record.amountMinor else { continue }
                 rank = 0
             }
 
@@ -1192,7 +1226,6 @@ public struct ImportPipeline: Sendable {
                 ?? accounts.first { $0.type == .debitCard }
                 ?? defaultAccount
             toAccount = matchAccount(hint: "零钱", excludingID: fromAccount?.id, in: accounts)
-                ?? accounts.first { $0.id != fromAccount?.id && $0.type == .digitalWallet }
         } else if text.contains("余额宝") || text.contains("零钱通") {
             let fundHint = text.contains("余额宝") ? "余额宝" : "零钱通"
             if text.contains("转出") || text.contains("提现") {
@@ -1204,7 +1237,6 @@ public struct ImportPipeline: Sendable {
                     ?? matchAccount(hint: source == .alipay ? "支付宝" : "微信", in: accounts)
                     ?? defaultAccount
                 toAccount = matchAccount(hint: fundHint, excludingID: fromAccount?.id, in: accounts)
-                    ?? accounts.first { $0.id != fromAccount?.id && $0.type == .digitalWallet }
             }
         } else {
             fromAccount = paymentAccount ?? defaultAccount
@@ -1238,9 +1270,16 @@ public struct ImportPipeline: Sendable {
         if let exact = pool.first(where: { $0.name.lowercased() == lowerHint }) {
             return exact
         }
-        // 2. Hint contains account name (prefer longest match so "零钱通" beats "零钱")
+        // 2. Hint contains account name (prefer longest match so "零钱通" beats "零钱"; never match "零钱" to "零钱通").
         if let contained = pool
-            .filter({ !$0.name.isEmpty && lowerHint.contains($0.name.lowercased()) })
+            .filter({ account in
+                let name = account.name.lowercased()
+                guard !name.isEmpty, lowerHint.contains(name) else { return false }
+                if lowerHint.contains("零钱通") && name.contains("零钱") && !name.contains("零钱通") {
+                    return false
+                }
+                return true
+            })
             .max(by: { $0.name.count < $1.name.count }) {
             return contained
         }
@@ -1249,22 +1288,23 @@ public struct ImportPipeline: Sendable {
            let reverse = pool.first(where: { $0.name.lowercased().contains(lowerHint) }) {
             return reverse
         }
-        // 4. Common Chinese bank / wallet aliases
-        let aliasGroups: [([String], [String], AccountType?)] = [
-            (["零钱通"], ["零钱通", "零钱"], .digitalWallet),
-            (["余额宝"], ["余额宝", "支付宝"], .digitalWallet),
-            (["花呗"], ["花呗"], .creditCard),
-            (["微信", "零钱"], ["微信", "零钱"], .digitalWallet),
-            (["支付宝"], ["支付宝"], .digitalWallet),
-            (["建设银行", "建行"], ["建设", "建行"], nil),
-            (["招商银行", "招行"], ["招商", "招行"], nil),
-            (["工商银行", "工行"], ["工商", "工行"], nil),
-            (["农业银行", "农行"], ["农业", "农行"], nil),
-            (["中国银行", "中行"], ["中国银行", "中行"], nil),
-            (["信用卡"], [], .creditCard),
-            (["储蓄卡", "借记卡", "银行卡"], [], .debitCard)
+        // 4. Common Chinese bank / wallet aliases (distinct funds never alias base wallets).
+        let aliasGroups: [([String], [String], AccountType?, Bool)] = [
+            (["零钱通"], ["零钱通"], nil, true),
+            (["余额宝"], ["余额宝"], nil, true),
+            (["花呗"], ["花呗"], nil, true),
+            (["微信", "零钱"], ["微信", "零钱"], nil, true),
+            (["支付宝"], ["支付宝"], nil, true),
+            (["建设银行", "建行"], ["建设", "建行"], nil, false),
+            (["招商银行", "招行"], ["招商", "招行"], nil, false),
+            (["工商银行", "工行"], ["工商", "工行"], nil, false),
+            (["农业银行", "农行"], ["农业", "农行"], nil, false),
+            (["中国银行", "中行"], ["中国银行", "中行"], nil, false),
+            (["信用卡"], [], .creditCard, false),
+            (["储蓄卡", "借记卡", "银行卡"], [], .debitCard, false)
         ]
-        for (triggers, nameTokens, fallbackType) in aliasGroups where triggers.contains(where: { rawHint.contains($0) }) {
+        for (triggers, nameTokens, fallbackType, stopOnMiss) in aliasGroups
+        where triggers.contains(where: { rawHint.contains($0) }) {
             for token in nameTokens {
                 if let match = pool.first(where: { $0.name.contains(token) }) {
                     return match
@@ -1272,6 +1312,9 @@ public struct ImportPipeline: Sendable {
             }
             if let fallbackType, let match = pool.first(where: { $0.type == fallbackType }) {
                 return match
+            }
+            if stopOnMiss {
+                return nil
             }
         }
         return nil

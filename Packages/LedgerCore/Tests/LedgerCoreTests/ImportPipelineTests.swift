@@ -998,4 +998,442 @@ struct ImportPipelineTests {
         #expect(stillActive != nil)
         #expect(stillActive?.refunds.first?.id == manualRefund.id)
     }
+
+    @Test("Expense rows with refund status or refund insurance stay expenses")
+    func expenseRowsWithRefundKeywordsStayExpense() throws {
+        let env = try makeImportEnv()
+        let t0 = baseMs()
+        let parseResult = BillParseResult(
+            source: .wechat,
+            records: [
+                RawBillRecord(
+                    externalTxID: "EXP-REF-STATUS",
+                    occurredAtMs: t0,
+                    direction: .expense,
+                    amountMinor: 9_900,
+                    counterparty: "淘宝商户",
+                    itemDescription: "运动鞋",
+                    paymentMethod: "微信零钱",
+                    rawStatus: "已全额退款",
+                    isRefundHint: true,
+                    rawLineSummary: "e1"
+                ),
+                RawBillRecord(
+                    externalTxID: "EXP-INSURANCE",
+                    occurredAtMs: t0 + 1_000,
+                    direction: .expense,
+                    amountMinor: 500,
+                    counterparty: "保险公司",
+                    itemDescription: "退货运费险",
+                    paymentMethod: "支付宝余额",
+                    rawLineSummary: "e2"
+                )
+            ],
+            skippedRowCount: 0,
+            periodStartMs: t0,
+            periodEndMs: t0 + 1_000
+        )
+
+        let preview = try env.pipeline.preparePreview(
+            ledgerID: env.ctx.ledgerID,
+            parseResult: parseResult,
+            defaultAccountID: env.wechatWallet.id
+        )
+        #expect(preview.rows[0].suggestedAction == .expense)
+        #expect(preview.rows[0].suggestedRefundParentID == nil)
+        #expect(preview.rows[1].suggestedAction == .expense)
+        #expect(preview.rows[1].suggestedRefundParentID == nil)
+    }
+
+    @Test("Two same-batch refunds exceeding parent cap do not both link and commit rejects forced over-refund")
+    func intraBatchRefundCapAndOverRefundGuard() throws {
+        let env = try makeImportEnv()
+        let t0 = baseMs()
+        let parent = try env.txRepo.createExpense(
+            CreateExpenseInput(
+                ledgerID: env.ctx.ledgerID,
+                accountID: env.alipayWallet.id,
+                categoryID: env.shoppingCategory.id,
+                amountMinor: 10_000,
+                occurredAtMs: t0 - 86_400_000,
+                merchant: "某商城",
+                actorID: env.ctx.userID
+            )
+        ).transaction
+
+        let parseResult = BillParseResult(
+            source: .alipay,
+            records: [
+                RawBillRecord(
+                    externalTxID: "CAP-REF-1",
+                    occurredAtMs: t0,
+                    direction: .income,
+                    amountMinor: 8_000,
+                    counterparty: "某商城",
+                    itemDescription: "部分退款1",
+                    rawStatus: "退款成功",
+                    isRefundHint: true,
+                    rawLineSummary: "cr1"
+                ),
+                RawBillRecord(
+                    externalTxID: "CAP-REF-2",
+                    occurredAtMs: t0 + 1_000,
+                    direction: .income,
+                    amountMinor: 8_000,
+                    counterparty: "某商城",
+                    itemDescription: "部分退款2",
+                    rawStatus: "退款成功",
+                    isRefundHint: true,
+                    rawLineSummary: "cr2"
+                )
+            ],
+            skippedRowCount: 0,
+            periodStartMs: t0,
+            periodEndMs: t0 + 1_000
+        )
+
+        let preview = try env.pipeline.preparePreview(
+            ledgerID: env.ctx.ledgerID,
+            parseResult: parseResult,
+            defaultAccountID: env.alipayWallet.id
+        )
+        #expect(preview.rows[0].suggestedAction == .refund)
+        #expect(preview.rows[0].suggestedRefundParentID == parent.id)
+        #expect(preview.rows[1].suggestedRefundParentID == nil)
+        #expect(preview.rows[1].suggestedAction == .income)
+
+        let forcedOverRefund = preview.rows.map {
+            ImportRowDecision(
+                rowID: $0.id,
+                shouldImport: true,
+                action: .refund,
+                accountID: env.alipayWallet.id,
+                refundParentID: parent.id
+            )
+        }
+        #expect(throws: ImportPipelineError.overRefundNotAllowed(
+            parentTransactionID: parent.id,
+            existingRefundMinor: 8_000,
+            requestedMinor: 8_000,
+            limitMinor: 10_000
+        )) {
+            _ = try env.pipeline.commitImport(
+                ledgerID: env.ctx.ledgerID,
+                preview: preview,
+                decisions: forcedOverRefund,
+                actorID: env.ctx.userID
+            )
+        }
+    }
+
+    @Test("revertBatch preserves parent status and monotonic sync_version when reverting same-batch refund and expense")
+    func revertBatchPreservesUpdatedParentSnapshot() throws {
+        let env = try makeImportEnv()
+        let t0 = baseMs()
+        let parseResult = BillParseResult(
+            source: .alipay,
+            records: [
+                RawBillRecord(
+                    externalTxID: "SYNC-PARENT",
+                    occurredAtMs: t0,
+                    direction: .expense,
+                    amountMinor: 10_000,
+                    counterparty: "差旅平台",
+                    itemDescription: "车票",
+                    paymentMethod: "支付宝余额",
+                    rawLineSummary: "sp"
+                ),
+                RawBillRecord(
+                    externalTxID: "SYNC-CHILD",
+                    occurredAtMs: t0 + 60_000,
+                    direction: .income,
+                    amountMinor: 10_000,
+                    counterparty: "差旅平台",
+                    itemDescription: "退票",
+                    paymentMethod: "支付宝余额",
+                    rawStatus: "退款成功",
+                    isRefundHint: true,
+                    rawLineSummary: "sc"
+                )
+            ],
+            skippedRowCount: 0,
+            periodStartMs: t0,
+            periodEndMs: t0 + 60_000
+        )
+
+        let preview = try env.pipeline.preparePreview(
+            ledgerID: env.ctx.ledgerID,
+            parseResult: parseResult,
+            defaultAccountID: env.alipayWallet.id
+        )
+        let decisions = [
+            ImportRowDecision(
+                rowID: preview.rows[0].id,
+                shouldImport: true,
+                action: .expense,
+                accountID: env.alipayWallet.id,
+                categoryID: env.shoppingCategory.id
+            ),
+            ImportRowDecision(
+                rowID: preview.rows[1].id,
+                shouldImport: true,
+                action: .refund,
+                accountID: env.alipayWallet.id,
+                refundParentID: preview.rows[0].id
+            )
+        ]
+        let commit = try env.pipeline.commitImport(
+            ledgerID: env.ctx.ledgerID,
+            preview: preview,
+            decisions: decisions,
+            actorID: env.ctx.userID
+        )
+
+        let parentID = try #require(
+            env.db.writer.write { db -> UUID? in
+                guard var parent = try Transaction
+                    .filter(Column("external_tx_id") == "SYNC-PARENT" && Column("deleted_at") == nil)
+                    .fetchOne(db),
+                      var child = try Transaction
+                    .filter(Column("external_tx_id") == "SYNC-CHILD" && Column("deleted_at") == nil)
+                    .fetchOne(db) else {
+                    return nil
+                }
+                parent.reimbursableMinor = 10_000
+                parent.reimbursementStatus = .settled
+                try parent.update(db)
+                child.refundReimbursableOffsetMinor = 10_000
+                try child.update(db)
+                return parent.id
+            }
+        )
+
+        let revert = try env.pipeline.revertBatch(batchID: commit.batch.id, actorID: env.ctx.userID)
+        #expect(revert.revertedTransactionCount == 2)
+        #expect(revert.skippedReferencedCount == 0)
+
+        let revertedParent = try #require(
+            env.db.reader.read { db in
+                try Transaction.filter(Column("id") == parentID.uuidString).fetchOne(db)
+            }
+        )
+        #expect(revertedParent.deletedAt != nil)
+        #expect(revertedParent.reimbursementStatus == .pending)
+        #expect(revertedParent.syncVersion == 2)
+
+        let payloads = try env.db.reader.read { db in
+            try String.fetchAll(
+                db,
+                sql: "SELECT payload_json FROM sync_outbox WHERE entity_id = ? ORDER BY rowid ASC",
+                arguments: [parentID.uuidString]
+            )
+        }
+        let versions = try payloads.map { json -> Int64 in
+            let data = Data(json.utf8)
+            let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try #require((obj["sync_version"] as? NSNumber)?.int64Value)
+        }
+        #expect(versions == [0, 1, 2])
+    }
+
+    @Test("Unrelated-merchant refund stays unlinked even with matching amount")
+    func unrelatedMerchantRefundStaysUnlinked() throws {
+        let env = try makeImportEnv()
+        let t0 = baseMs()
+        _ = try env.txRepo.createExpense(
+            CreateExpenseInput(
+                ledgerID: env.ctx.ledgerID,
+                accountID: env.alipayWallet.id,
+                categoryID: env.diningCategory.id,
+                amountMinor: 5_000,
+                occurredAtMs: t0 - 86_400_000,
+                merchant: "咖啡馆",
+                actorID: env.ctx.userID
+            )
+        )
+
+        let parseResult = BillParseResult(
+            source: .alipay,
+            records: [
+                RawBillRecord(
+                    externalTxID: "UNREL-REF",
+                    occurredAtMs: t0,
+                    direction: .income,
+                    amountMinor: 5_000,
+                    counterparty: "某书店",
+                    itemDescription: "退款",
+                    rawStatus: "退款成功",
+                    isRefundHint: true,
+                    rawLineSummary: "ur"
+                )
+            ],
+            skippedRowCount: 0,
+            periodStartMs: t0,
+            periodEndMs: t0
+        )
+        let preview = try env.pipeline.preparePreview(
+            ledgerID: env.ctx.ledgerID,
+            parseResult: parseResult,
+            defaultAccountID: env.alipayWallet.id
+        )
+        #expect(preview.rows[0].suggestedRefundParentID == nil)
+        #expect(preview.rows[0].suggestedAction == .income)
+    }
+
+    @Test("Transfer into missing fund wallet leaves counterparty nil instead of aliasing another wallet")
+    func missingFundWalletDoesNotAliasBaseWallet() throws {
+        let env = try makeImportEnv()
+        let t0 = baseMs()
+        let parseResult = BillParseResult(
+            source: .wechat,
+            records: [
+                RawBillRecord(
+                    externalTxID: "LQT-1",
+                    occurredAtMs: t0,
+                    direction: .neutral,
+                    amountMinor: 20_000,
+                    counterparty: "零钱通",
+                    itemDescription: "零钱通转入",
+                    paymentMethod: "微信零钱",
+                    rawLineSummary: "lqt1"
+                ),
+                RawBillRecord(
+                    externalTxID: "LQT-2",
+                    occurredAtMs: t0 + 1_000,
+                    direction: .neutral,
+                    amountMinor: 10_000,
+                    counterparty: "零钱通",
+                    itemDescription: "零钱通转入",
+                    paymentMethod: "招商储蓄卡",
+                    rawLineSummary: "lqt2"
+                )
+            ],
+            skippedRowCount: 0,
+            periodStartMs: t0,
+            periodEndMs: t0 + 1_000
+        )
+
+        let preview = try env.pipeline.preparePreview(
+            ledgerID: env.ctx.ledgerID,
+            parseResult: parseResult,
+            defaultAccountID: env.debitCard.id
+        )
+        #expect(preview.rows[0].suggestedAction == .transfer)
+        #expect(preview.rows[0].suggestedAccountID == env.wechatWallet.id)
+        #expect(preview.rows[0].suggestedCounterpartyAccountID == nil)
+        #expect(preview.rows[1].suggestedAction == .transfer)
+        #expect(preview.rows[1].suggestedAccountID == env.debitCard.id)
+        #expect(preview.rows[1].suggestedCounterpartyAccountID == nil)
+    }
+
+    @Test("Noisy merchant override stores exact rule beating regex and keeps expense/income directions separate")
+    func noisyMerchantExactOverrideAndDirectionIsolation() throws {
+        let env = try makeImportEnv()
+        let t0 = baseMs()
+        _ = try env.ruleRepo.upsertRule(
+            ledgerID: env.ctx.ledgerID,
+            pattern: ".*咖啡.*",
+            matchType: .regex,
+            targetCategoryID: env.shoppingCategory.id,
+            manualWeight: 10
+        )
+        let learnedNoisy = try env.ruleRepo.learnRule(
+            ledgerID: env.ctx.ledgerID,
+            merchant: "瑞幸咖啡(中关村店)",
+            categoryID: env.diningCategory.id
+        )
+        #expect(learnedNoisy.matchType == .exact)
+
+        let preview = try env.pipeline.preparePreview(
+            ledgerID: env.ctx.ledgerID,
+            parseResult: BillParseResult(
+                source: .wechat,
+                records: [
+                    RawBillRecord(
+                        externalTxID: "NOISY-1",
+                        occurredAtMs: t0,
+                        direction: .expense,
+                        amountMinor: 2_200,
+                        counterparty: "瑞幸咖啡(中关村店)",
+                        itemDescription: "拿铁",
+                        rawLineSummary: "n1"
+                    )
+                ],
+                skippedRowCount: 0,
+                periodStartMs: t0,
+                periodEndMs: t0
+            ),
+            defaultAccountID: env.wechatWallet.id
+        )
+        #expect(preview.rows[0].suggestedCategoryID == env.diningCategory.id)
+
+        let expenseRule = try env.ruleRepo.learnRule(
+            ledgerID: env.ctx.ledgerID,
+            merchant: "公司",
+            categoryID: env.diningCategory.id
+        )
+        let incomeRule = try env.ruleRepo.learnRule(
+            ledgerID: env.ctx.ledgerID,
+            merchant: "公司",
+            categoryID: env.incomeOtherCategory.id
+        )
+        #expect(expenseRule.id != incomeRule.id)
+
+        let bothPreview = try env.pipeline.preparePreview(
+            ledgerID: env.ctx.ledgerID,
+            parseResult: BillParseResult(
+                source: .alipay,
+                records: [
+                    RawBillRecord(
+                        externalTxID: "CO-EXP",
+                        occurredAtMs: t0,
+                        direction: .expense,
+                        amountMinor: 3_000,
+                        counterparty: "公司",
+                        itemDescription: "食堂餐费",
+                        rawLineSummary: "ce"
+                    ),
+                    RawBillRecord(
+                        externalTxID: "CO-INC",
+                        occurredAtMs: t0 + 1_000,
+                        direction: .income,
+                        amountMinor: 50_000,
+                        counterparty: "公司",
+                        itemDescription: "补贴",
+                        rawLineSummary: "ci"
+                    )
+                ],
+                skippedRowCount: 0,
+                periodStartMs: t0,
+                periodEndMs: t0 + 1_000
+            ),
+            defaultAccountID: env.alipayWallet.id
+        )
+        #expect(bothPreview.rows[0].suggestedCategoryID == env.diningCategory.id)
+        #expect(bothPreview.rows[1].suggestedCategoryID == env.incomeOtherCategory.id)
+    }
+
+    @Test("MerchantRuleRepository rejects archived defaultAccountID")
+    func merchantRuleRejectsArchivedDefaultAccount() throws {
+        let env = try makeImportEnv()
+        _ = try env.accountRepo.setAccountArchived(id: env.alipayWallet.id, isArchived: true, actorID: env.ctx.userID)
+
+        #expect(throws: MerchantRuleRepositoryError.accountNotFound(env.alipayWallet.id)) {
+            _ = try env.ruleRepo.upsertRule(
+                ledgerID: env.ctx.ledgerID,
+                pattern: "归档测试",
+                matchType: .exact,
+                targetCategoryID: env.diningCategory.id,
+                defaultAccountID: env.alipayWallet.id
+            )
+        }
+        #expect(throws: MerchantRuleRepositoryError.accountNotFound(env.alipayWallet.id)) {
+            _ = try env.ruleRepo.learnRule(
+                ledgerID: env.ctx.ledgerID,
+                merchant: "归档测试",
+                categoryID: env.diningCategory.id,
+                defaultAccountID: env.alipayWallet.id
+            )
+        }
+    }
 }

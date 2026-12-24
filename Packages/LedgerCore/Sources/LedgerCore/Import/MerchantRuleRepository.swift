@@ -127,7 +127,7 @@ public struct MerchantRuleRepository: Sendable {
 
         return try database.writer.write { db in
             try Self.ensureLedgerExists(in: db, ledgerID: ledgerID)
-            try Self.ensureActiveCategory(in: db, ledgerID: ledgerID, categoryID: targetCategoryID)
+            let targetCategory = try Self.ensureActiveCategory(in: db, ledgerID: ledgerID, categoryID: targetCategoryID)
             if let defaultAccountID {
                 try Self.ensureActiveRegularAccount(in: db, ledgerID: ledgerID, accountID: defaultAccountID)
             }
@@ -161,8 +161,10 @@ public struct MerchantRuleRepository: Sendable {
             }
 
             let activeRules = try Self.fetchOrderedRules(in: db, ledgerID: ledgerID)
+            let categoryDirections = try Self.fetchCategoryDirections(in: db, ledgerID: ledgerID)
             if var existing = activeRules.first(where: {
                 $0.matchType == matchType
+                    && categoryDirections[$0.targetCategoryID] == targetCategory.direction
                     && $0.pattern.compare(trimmedPattern, options: .caseInsensitive) == .orderedSame
             }) {
                 existing.pattern = trimmedPattern
@@ -280,17 +282,18 @@ public struct MerchantRuleRepository: Sendable {
             throw MerchantRuleRepositoryError.invalidPattern
         }
         try ensureLedgerExists(in: db, ledgerID: ledgerID)
-        try ensureActiveCategory(in: db, ledgerID: ledgerID, categoryID: categoryID)
+        let targetCategory = try ensureActiveCategory(in: db, ledgerID: ledgerID, categoryID: categoryID)
         if let defaultAccountID {
             try ensureActiveRegularAccount(in: db, ledgerID: ledgerID, accountID: defaultAccountID)
         }
 
         let activeRules = try fetchOrderedRules(in: db, ledgerID: ledgerID)
-        // Update an existing exact rule first so a broad or previously learned rule does not shadow the override.
+        let categoryDirections = try fetchCategoryDirections(in: db, ledgerID: ledgerID)
+        // Always persist learned overrides as .exact scoped by direction so they beat .regex/.contains and never clobber opposite-direction rules.
         if var existing = activeRules.first(where: {
-            $0.matchType == .exact && $0.pattern.compare(trimmed, options: .caseInsensitive) == .orderedSame
-        }) ?? activeRules.first(where: {
-            $0.matchType == .contains && $0.pattern.compare(trimmed, options: .caseInsensitive) == .orderedSame
+            $0.matchType == .exact
+                && categoryDirections[$0.targetCategoryID] == targetCategory.direction
+                && $0.pattern.compare(trimmed, options: .caseInsensitive) == .orderedSame
         }) {
             existing.targetCategoryID = categoryID
             if let defaultAccountID {
@@ -302,11 +305,10 @@ public struct MerchantRuleRepository: Sendable {
             return existing
         }
 
-        let matchType: MerchantRuleMatchType = isCleanMerchantName(trimmed) ? .exact : .contains
         let rule = MerchantCategoryRule(
             ledgerID: ledgerID,
             pattern: trimmed,
-            matchType: matchType,
+            matchType: .exact,
             targetCategoryID: categoryID,
             defaultAccountID: defaultAccountID,
             hitCount: 0,
@@ -396,13 +398,11 @@ public struct MerchantRuleRepository: Sendable {
         return nil
     }
 
-    private static func isCleanMerchantName(_ value: String) -> Bool {
-        guard !value.isEmpty, value.count <= 24 else { return false }
-        let noisyCharacters = CharacterSet(charactersIn: "()（）[]【】*#")
-        if value.rangeOfCharacter(from: noisyCharacters) != nil {
-            return false
-        }
-        return !value.contains(where: { $0.isASCII && $0.isNumber })
+    private static func fetchCategoryDirections(in db: Database, ledgerID: UUID) throws -> [UUID: CategoryDirection] {
+        let categories = try LedgerCore.Category
+            .filter(Column("ledger_id") == ledgerID.uuidString && Column("deleted_at") == nil)
+            .fetchAll(db)
+        return Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.direction) })
     }
 
     private static func ensureLedgerExists(in db: Database, ledgerID: UUID) throws {
@@ -416,7 +416,8 @@ public struct MerchantRuleRepository: Sendable {
         }
     }
 
-    private static func ensureActiveCategory(in db: Database, ledgerID: UUID, categoryID: UUID) throws {
+    @discardableResult
+    private static func ensureActiveCategory(in db: Database, ledgerID: UUID, categoryID: UUID) throws -> LedgerCore.Category {
         guard let category = try LedgerCore.Category
             .filter(Column("id") == categoryID.uuidString && Column("deleted_at") == nil)
             .fetchOne(db) else {
@@ -428,11 +429,16 @@ public struct MerchantRuleRepository: Sendable {
                 entityID: categoryID
             )
         }
+        return category
     }
 
     private static func ensureActiveRegularAccount(in db: Database, ledgerID: UUID, accountID: UUID) throws {
         guard let account = try Account
-            .filter(Column("id") == accountID.uuidString && Column("deleted_at") == nil)
+            .filter(
+                Column("id") == accountID.uuidString
+                    && Column("deleted_at") == nil
+                    && Column("is_archived") == 0
+            )
             .fetchOne(db) else {
             throw MerchantRuleRepositoryError.accountNotFound(accountID)
         }
