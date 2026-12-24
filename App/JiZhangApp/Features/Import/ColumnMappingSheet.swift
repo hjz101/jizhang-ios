@@ -32,7 +32,6 @@ struct ColumnMappingSheet: View {
     @State private var headers: [String] = []
     @State private var sampleRows: [[String]] = []
     @State private var headerRowIndex: Int = 0
-    @State private var didAutoDetectHeaderRow = false
 
     @State private var templates: [BankMappingTemplate] = []
     @State private var selectedTemplateID: UUID?
@@ -297,9 +296,6 @@ struct ColumnMappingSheet: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .onChange(of: headerRowIndex) { _, _ in
-                    didAutoDetectHeaderRow = false
-                }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 46)
 
@@ -496,25 +492,14 @@ struct ColumnMappingSheet: View {
 
     private func loadTableMetadata() async {
         let url = fileURL
-        let format = fileFormat
         do {
-            let loaded = try await Task.detached(priority: .userInitiated) {
-                let inspected = try GenericCSVXLSXParser.inspectHeaders(fileURL: url)
-                let detectedIndex = format == "csv"
-                    ? Self.detectCSVHeaderRowIndex(fileURL: url, headers: inspected.headers)
-                    : nil
-                return (inspected.headers, inspected.sampleRows, detectedIndex)
+            let inspected = try await Task.detached(priority: .userInitiated) {
+                try GenericCSVXLSXParser.inspectTable(fileURL: url)
             }.value
 
-            headers = loaded.0
-            sampleRows = loaded.1
-            if let detectedIndex = loaded.2 {
-                headerRowIndex = detectedIndex
-                didAutoDetectHeaderRow = true
-            } else {
-                headerRowIndex = 0
-                didAutoDetectHeaderRow = false
-            }
+            headers = inspected.headers
+            sampleRows = inspected.sampleRows
+            headerRowIndex = inspected.headerRowIndex
 
             templates = (try? environment.columnMappingTemplateRepository.listTemplates()) ?? []
             autoGuessColumns()
@@ -576,7 +561,6 @@ struct ColumnMappingSheet: View {
 
         selectedTemplateID = template.id
         headerRowIndex = m.headerRowIndex
-        didAutoDetectHeaderRow = false
         dateColumn = keepIfPresent(m.dateColumn)
         timeColumn = keepIfPresent(m.timeColumn)
         if m.expenseAmountColumn != nil || m.incomeAmountColumn != nil {
@@ -643,8 +627,7 @@ struct ColumnMappingSheet: View {
         isParsing = true
         errorMessage = nil
         let url = fileURL
-        let baseMapping = buildMapping()
-        let shouldProbeHeaderRows = didAutoDetectHeaderRow || baseMapping.headerRowIndex == 0
+        let mapping = buildMapping()
         let shouldSave = saveAsTemplate
         let savedName = templateName
         let existingTemplateID = selectedTemplateID
@@ -652,26 +635,8 @@ struct ColumnMappingSheet: View {
 
         Task {
             do {
-                let outcome = try await Task.detached(priority: .userInitiated) { () throws -> (BillParseResult, GenericColumnMapping) in
-                    do {
-                        let result = try GenericCSVXLSXParser.parse(fileURL: url, mapping: baseMapping)
-                        return (result, baseMapping)
-                    } catch let error as BillParserError {
-                        // inspectHeaders() does not return headerRowIndex, so probe preamble rows for XLSX/CSV when row 0 misses headers.
-                        guard shouldProbeHeaderRows,
-                              case .invalidMapping(let message) = error,
-                              message.hasPrefix("Missing ") else {
-                            throw error
-                        }
-                        for candidateRow in 0...30 where candidateRow != baseMapping.headerRowIndex {
-                            var candidate = baseMapping
-                            candidate.headerRowIndex = candidateRow
-                            if let result = try? GenericCSVXLSXParser.parse(fileURL: url, mapping: candidate) {
-                                return (result, candidate)
-                            }
-                        }
-                        throw error
-                    }
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try GenericCSVXLSXParser.parse(fileURL: url, mapping: mapping)
                 }.value
 
                 if shouldSave {
@@ -682,13 +647,13 @@ struct ColumnMappingSheet: View {
                         id: templateID,
                         name: savedName,
                         fileFormat: format,
-                        mapping: outcome.1
+                        mapping: mapping
                     )
                 }
 
                 isParsing = false
                 didComplete = true
-                onParsed(outcome.0)
+                onParsed(result)
                 dismiss()
             } catch {
                 isParsing = false
@@ -710,28 +675,5 @@ struct ColumnMappingSheet: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         return items.isEmpty ? fallback : items
-    }
-
-    private nonisolated static func detectCSVHeaderRowIndex(fileURL: URL, headers: [String]) -> Int? {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? ArchiveAndEncodingHelper.decodeText(from: data) else {
-            return nil
-        }
-        let targetTokens = headers
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !targetTokens.isEmpty else { return nil }
-
-        let lines = decoded.text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .components(separatedBy: "\n")
-        for index in 0..<min(lines.count, 40) {
-            let line = lines[index]
-            if line.contains(",") && targetTokens.allSatisfy({ line.contains($0) }) {
-                return index
-            }
-        }
-        return nil
     }
 }

@@ -416,6 +416,11 @@ private func writeMinimalXLSX(
     #expect(inspected.headers == ["记账日期", "记账时间", "借贷方向", "金额", "商户名称", "附言", "渠道", "流水号"])
     #expect(inspected.sampleRows.count == 5)
 
+    let inspectedTable = try GenericCSVXLSXParser.inspectTable(fileURL: csvURL)
+    #expect(inspectedTable.headerRowIndex == 2)
+    #expect(inspectedTable.headers == inspected.headers)
+    #expect(inspectedTable.sampleRows == inspected.sampleRows)
+
     let mapping = GenericColumnMapping(
         headerRowIndex: 2,
         dateColumn: "记账日期",
@@ -581,4 +586,12 @@ private func writeMinimalXLSX(
     #expect(numResult.records[0].amountMinor == 1_850)
     #expect(numResult.records[0].occurredAtMs == shanghaiMs(2026, 12, 5, 9, 15, 30))
     #expect(BillParsingSupport.parseAmount("18.123") == nil)
+
+    // 5. inspectTable returns exact preamble-offset headerRowIndex for both XLSX and quoted-preamble CSV.
+    let inspectedXLSX = try GenericCSVXLSXParser.inspectTable(fileURL: numXLSXURL)
+    #expect(inspectedXLSX.headerRowIndex == 1)
+    #expect(inspectedXLSX.headers.first == "交易时间")
+    let inspectedQuotedCSV = try GenericCSVXLSXParser.inspectTable(fileURL: quotedURL)
+    #expect(inspectedQuotedCSV.headerRowIndex == 2)
+    #expect(inspectedQuotedCSV.headers.first == "交易时间")
 }

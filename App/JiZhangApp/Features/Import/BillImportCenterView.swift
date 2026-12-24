@@ -71,10 +71,12 @@ struct BillImportCenterView: View {
     ]
 
     @State private var tempSession = ImportTempSession()
+    @State private var sessionGeneration = UUID()
     @State private var showFileImporter = false
     @State private var isBusy = false
     @State private var busyMessage = "正在处理账单…"
 
+    @State private var loadedLedgerID: UUID?
     @State private var activeLedger: Ledger?
     @State private var accounts: [Account] = []
     @State private var categories: [LedgerCore.Category] = []
@@ -84,6 +86,7 @@ struct BillImportCenterView: View {
     @State private var currentBillFileName: String?
 
     @State private var preview: ImportPreview?
+    @State private var previewLedgerID: UUID?
     @State private var drafts: [UUID: RowDraft] = [:]
     @State private var historicalExpenses: [LedgerCore.Transaction] = []
     @State private var previewFilter: PreviewFilter = .all
@@ -92,6 +95,8 @@ struct BillImportCenterView: View {
     @State private var showZipPasswordSheet = false
     @State private var zipPassword = ""
     @State private var zipPasswordError: String?
+    @State private var pendingZipSelectionContext: ZipSelectionContext?
+    @State private var pendingZipFileSelection: ExtractedFileItem?
     @State private var zipSelectionContext: ZipSelectionContext?
     @State private var didSelectZipFile = false
     @State private var mappingSheetContext: MappingSheetContext?
@@ -261,20 +266,29 @@ struct BillImportCenterView: View {
             handleFileSelection(result)
         }
         .sheet(isPresented: $showZipPasswordSheet, onDismiss: {
-            if pendingZipURL != nil {
-                pendingZipURL = nil
-                zipPassword = ""
-                zipPasswordError = nil
-                tempSession.clear()
+            if let nextSelection = pendingZipSelectionContext {
+                pendingZipSelectionContext = nil
+                didSelectZipFile = false
+                zipSelectionContext = nextSelection
+            } else if let selectedFile = pendingZipFileSelection {
+                pendingZipFileSelection = nil
+                processBillFile(at: selectedFile.url, displayName: selectedFile.displayName)
+            } else if pendingZipURL != nil {
+                cancelPendingZipSession()
             }
         }) {
             zipPasswordSheet
         }
         .sheet(item: $zipSelectionContext, onDismiss: {
-            if !didSelectZipFile {
-                tempSession.clear()
+            if let selectedFile = pendingZipFileSelection {
+                pendingZipFileSelection = nil
+                didSelectZipFile = false
+                processBillFile(at: selectedFile.url, displayName: selectedFile.displayName)
+            } else if !didSelectZipFile {
+                cancelPendingZipSession()
+            } else {
+                didSelectZipFile = false
             }
-            didSelectZipFile = false
         }) { context in
             zipFileSelectionSheet(context)
         }
@@ -372,6 +386,7 @@ struct BillImportCenterView: View {
                         .background(Capsule().fill(accent.opacity(0.12)))
                 }
                 .buttonStyle(.plain)
+                .disabled(isBusy)
             }
         }
         .cardContainerStyle(padding: 16, cornerRadius: 24)
@@ -498,6 +513,7 @@ struct BillImportCenterView: View {
                             .background(Capsule().fill(accent.opacity(0.12)))
                     }
                     .buttonStyle(.plain)
+                    .disabled(isBusy)
                 }
 
                 Button {
@@ -511,6 +527,7 @@ struct BillImportCenterView: View {
                         .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06)))
                 }
                 .buttonStyle(.plain)
+                .disabled(isBusy)
 
                 Spacer()
 
@@ -518,6 +535,7 @@ struct BillImportCenterView: View {
                     resetImportSession()
                 }
                 .font(.caption.weight(.semibold))
+                .disabled(isBusy)
             }
 
             Text("提交时将自动学习您修改的商户分类，可在「商户归类规则」中管理。")
@@ -732,12 +750,17 @@ struct BillImportCenterView: View {
                             Button("不关联（按收入记录）") {
                                 var updated = draft
                                 updated.refundParentID = nil
+                                if let catID = updated.categoryID,
+                                   categories.first(where: { $0.id == catID })?.direction != .income {
+                                    updated.categoryID = nil
+                                }
                                 drafts[row.id] = updated
                             }
                             ForEach(options) { option in
                                 Button(option.label) {
                                     var updated = draft
                                     updated.refundParentID = option.id
+                                    updated.categoryID = nil
                                     updated.shouldImport = true
                                     drafts[row.id] = updated
                                 }
@@ -750,6 +773,27 @@ struct BillImportCenterView: View {
                                     }
                             } ?? "不关联（按收入）"
                             chipLabel(title: "关联原支出：\(selectedLabel)", systemImage: "arrow.uturn.left.circle", tint: draft.refundParentID == nil ? .secondary : incomeColor)
+                        }
+
+                        if draft.refundParentID == nil {
+                            Menu {
+                                Button("未分类") {
+                                    var updated = draft
+                                    updated.categoryID = nil
+                                    drafts[row.id] = updated
+                                }
+                                ForEach(incomeCategories) { cat in
+                                    Button(cat.parentID == nil ? cat.name : "  └ \(cat.name)") {
+                                        var updated = draft
+                                        updated.categoryID = cat.id
+                                        updated.shouldImport = true
+                                        drafts[row.id] = updated
+                                    }
+                                }
+                            } label: {
+                                let categoryName = draft.categoryID.flatMap { id in categories.first { $0.id == id }?.name } ?? "未分类"
+                                chipLabel(title: "收入分类：\(categoryName)", systemImage: "tag", tint: draft.categoryID == nil ? .secondary : incomeColor)
+                            }
                         }
                     }
                 }
@@ -894,11 +938,9 @@ struct BillImportCenterView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
                         showZipPasswordSheet = false
-                        pendingZipURL = nil
-                        zipPassword = ""
-                        zipPasswordError = nil
-                        tempSession.clear()
+                        cancelPendingZipSession()
                     }
+                    .disabled(isBusy)
                 }
             }
             .interactiveDismissDisabled(isBusy)
@@ -922,8 +964,8 @@ struct BillImportCenterView: View {
                         ForEach(context.files) { item in
                             Button {
                                 didSelectZipFile = true
+                                pendingZipFileSelection = item
                                 zipSelectionContext = nil
-                                processBillFile(at: item.url, displayName: item.displayName)
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: item.url.pathExtension.lowercased() == "pdf" ? "doc.richtext.fill" : "tablecells.fill")
@@ -965,8 +1007,9 @@ struct BillImportCenterView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
+                        didSelectZipFile = false
+                        pendingZipFileSelection = nil
                         zipSelectionContext = nil
-                        tempSession.clear()
                     }
                 }
             }
@@ -979,6 +1022,15 @@ struct BillImportCenterView: View {
     private func loadReferenceData() {
         do {
             let ledgerID = environment.activeLedgerID
+            if let previousLedgerID = loadedLedgerID, previousLedgerID != ledgerID {
+                resetImportSession()
+                statusMessage = nil
+            } else if let existingPreviewLedgerID = previewLedgerID, existingPreviewLedgerID != ledgerID {
+                resetImportSession()
+                statusMessage = nil
+            }
+            loadedLedgerID = ledgerID
+
             let ledgers = try environment.ledgerRepository.listLedgers()
             activeLedger = ledgers.first(where: { $0.id == ledgerID }) ?? ledgers.first
             categories = try environment.ledgerRepository.listCategories(ledgerID: ledgerID)
@@ -1011,15 +1063,21 @@ struct BillImportCenterView: View {
         statusMessage = nil
         errorMessage = nil
         preview = nil
+        previewLedgerID = nil
         drafts = [:]
+        historicalExpenses = []
         currentBillFileURL = nil
         currentBillFileName = nil
         pendingZipURL = nil
+        pendingZipSelectionContext = nil
+        pendingZipFileSelection = nil
         zipPassword = ""
         zipPasswordError = nil
         isBusy = true
         busyMessage = "正在安全读取文件…"
 
+        let generation = UUID()
+        sessionGeneration = generation
         let newSessionDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jizhang-import-\(UUID().uuidString)", isDirectory: true)
         tempSession.replace(with: newSessionDir)
@@ -1029,14 +1087,16 @@ struct BillImportCenterView: View {
                 let stagedURL = try await Task.detached(priority: .userInitiated) {
                     try Self.copyWithSecurityScope(from: sourceURL, into: newSessionDir)
                 }.value
+                guard generation == sessionGeneration else { return }
 
                 if stagedURL.pathExtension.lowercased() == "zip" {
                     pendingZipURL = stagedURL
-                    extractZip(at: stagedURL, password: nil, sessionDir: newSessionDir)
+                    extractZip(at: stagedURL, password: nil, sessionDir: newSessionDir, generation: generation)
                 } else {
-                    processBillFile(at: stagedURL, displayName: sourceURL.lastPathComponent)
+                    processBillFile(at: stagedURL, displayName: sourceURL.lastPathComponent, generation: generation)
                 }
             } catch {
+                guard generation == sessionGeneration else { return }
                 isBusy = false
                 tempSession.clear()
                 errorMessage = friendlyImportError(error)
@@ -1050,10 +1110,10 @@ struct BillImportCenterView: View {
         zipPasswordError = nil
         busyMessage = "正在解压账单压缩包…"
         let password = zipPassword
-        extractZip(at: zipURL, password: password, sessionDir: sessionDir)
+        extractZip(at: zipURL, password: password, sessionDir: sessionDir, generation: sessionGeneration)
     }
 
-    private func extractZip(at zipURL: URL, password: String?, sessionDir: URL) {
+    private func extractZip(at zipURL: URL, password: String?, sessionDir: URL, generation: UUID) {
         let extractDir = sessionDir.appendingPathComponent("extracted-\(UUID().uuidString)", isDirectory: true)
         Task {
             do {
@@ -1072,20 +1132,33 @@ struct BillImportCenterView: View {
                         return ExtractedFileItem(url: url, displayName: url.lastPathComponent, relativePath: rel, sizeBytes: size)
                     }
                 }.value
+                guard generation == sessionGeneration else { return }
 
                 isBusy = false
                 pendingZipURL = nil
-                showZipPasswordSheet = false
                 zipPassword = ""
                 zipPasswordError = nil
 
+                let wasPasswordSheetOpen = showZipPasswordSheet
                 if items.count == 1, let first = items.first {
-                    processBillFile(at: first.url, displayName: first.displayName)
+                    if wasPasswordSheetOpen {
+                        pendingZipFileSelection = first
+                        showZipPasswordSheet = false
+                    } else {
+                        processBillFile(at: first.url, displayName: first.displayName, generation: generation)
+                    }
                 } else {
-                    didSelectZipFile = false
-                    zipSelectionContext = ZipSelectionContext(files: items)
+                    let context = ZipSelectionContext(files: items)
+                    if wasPasswordSheetOpen {
+                        pendingZipSelectionContext = context
+                        showZipPasswordSheet = false
+                    } else {
+                        didSelectZipFile = false
+                        zipSelectionContext = context
+                    }
                 }
             } catch let archiveError as ArchiveError {
+                guard generation == sessionGeneration else { return }
                 isBusy = false
                 switch archiveError {
                 case .passwordRequired:
@@ -1105,6 +1178,7 @@ struct BillImportCenterView: View {
                     errorMessage = friendlyImportError(archiveError)
                 }
             } catch {
+                guard generation == sessionGeneration else { return }
                 isBusy = false
                 pendingZipURL = nil
                 showZipPasswordSheet = false
@@ -1114,7 +1188,8 @@ struct BillImportCenterView: View {
         }
     }
 
-    private func processBillFile(at fileURL: URL, displayName: String) {
+    private func processBillFile(at fileURL: URL, displayName: String, generation: UUID? = nil) {
+        let activeGeneration = generation ?? sessionGeneration
         currentBillFileURL = fileURL
         currentBillFileName = displayName
         isBusy = true
@@ -1127,9 +1202,10 @@ struct BillImportCenterView: View {
                 let detected = try await Task.detached(priority: .userInitiated) {
                     try BillAutoDetector.detectAndParse(fileURL: fileURL)
                 }.value
+                guard activeGeneration == sessionGeneration else { return }
 
                 if let parsed = detected {
-                    buildPreview(from: parsed, fileName: displayName)
+                    buildPreview(from: parsed, fileName: displayName, generation: activeGeneration)
                 } else {
                     isBusy = false
                     if ext == "csv" || ext == "xlsx" {
@@ -1139,6 +1215,7 @@ struct BillImportCenterView: View {
                     }
                 }
             } catch {
+                guard activeGeneration == sessionGeneration else { return }
                 isBusy = false
                 if ext == "csv" || ext == "xlsx" {
                     errorMessage = "自动解析失败，请尝试手动列映射（\(friendlyImportError(error))）"
@@ -1150,7 +1227,8 @@ struct BillImportCenterView: View {
         }
     }
 
-    private func buildPreview(from parseResult: BillParseResult, fileName: String) {
+    private func buildPreview(from parseResult: BillParseResult, fileName: String, generation: UUID? = nil) {
+        let activeGeneration = generation ?? sessionGeneration
         isBusy = true
         busyMessage = "正在执行去重与规则匹配…"
         let pipeline = environment.importPipeline
@@ -1178,9 +1256,11 @@ struct BillImportCenterView: View {
                     let expenses = (try? txRepo.searchTransactions(ledgerID: ledgerID, filter: filter).map(\.transaction)) ?? []
                     return (preview, expenses)
                 }.value
+                guard activeGeneration == sessionGeneration, ledgerID == environment.activeLedgerID else { return }
 
                 historicalExpenses = payload.1
                 preview = payload.0
+                previewLedgerID = ledgerID
                 previewFilter = .all
                 var initialDrafts: [UUID: RowDraft] = [:]
                 for row in payload.0.rows {
@@ -1189,19 +1269,23 @@ struct BillImportCenterView: View {
                 drafts = initialDrafts
                 errorMessage = nil
             } catch {
+                guard activeGeneration == sessionGeneration else { return }
                 errorMessage = friendlyImportError(error)
             }
-            isBusy = false
+            if activeGeneration == sessionGeneration {
+                isBusy = false
+            }
         }
     }
 
     private func makeInitialDraft(for row: ImportPreviewRow) -> RowDraft {
-        RowDraft(
+        let isLinkedRefund = row.suggestedAction == .refund && row.suggestedRefundParentID != nil
+        return RowDraft(
             shouldImport: row.duplicateStatus != .exactDuplicate && row.raw.amountMinor > 0 && row.shouldImport,
             action: row.suggestedAction,
             accountID: row.suggestedAccountID ?? defaultAccountID ?? accounts.first?.id,
             counterpartyAccountID: row.suggestedCounterpartyAccountID,
-            categoryID: row.suggestedCategoryID,
+            categoryID: isLinkedRefund ? nil : row.suggestedCategoryID,
             refundParentID: row.suggestedRefundParentID
         )
     }
@@ -1236,8 +1320,10 @@ struct BillImportCenterView: View {
             }
         case .refund:
             updated.counterpartyAccountID = nil
-            if let catID = updated.categoryID,
-               categories.first(where: { $0.id == catID })?.direction != .income {
+            if updated.refundParentID != nil {
+                updated.categoryID = nil
+            } else if let catID = updated.categoryID,
+                      categories.first(where: { $0.id == catID })?.direction != .income {
                 updated.categoryID = nil
             }
         case .skip:
@@ -1279,6 +1365,11 @@ struct BillImportCenterView: View {
 
     private func commitCurrentPreview() {
         guard let preview else { return }
+        guard previewLedgerID == environment.activeLedgerID else {
+            resetImportSession()
+            errorMessage = "当前账本已切换，请重新导入账单。"
+            return
+        }
         if let validationError = validationErrorMessage {
             errorMessage = validationError
             return
@@ -1301,6 +1392,7 @@ struct BillImportCenterView: View {
         isBusy = true
         busyMessage = "正在写入账本…"
         errorMessage = nil
+        let generation = sessionGeneration
         let pipeline = environment.importPipeline
         let ledgerID = environment.activeLedgerID
         let actorID = environment.localUserID
@@ -1317,27 +1409,57 @@ struct BillImportCenterView: View {
                 }.value
 
                 environment.notifyMutation()
+                guard generation == sessionGeneration else { return }
+
                 statusMessage = "导入完成：新增 \(result.importedCount) 笔，跳过 \(result.skippedCount) 笔。"
                 errorMessage = nil
                 self.preview = nil
+                self.previewLedgerID = nil
                 self.drafts = [:]
                 self.historicalExpenses = []
                 self.currentBillFileURL = nil
                 self.currentBillFileName = nil
                 self.tempSession.clear()
             } catch {
+                guard generation == sessionGeneration else { return }
                 errorMessage = friendlyImportError(error)
             }
-            isBusy = false
+            if generation == sessionGeneration {
+                isBusy = false
+            }
         }
     }
 
+    private func cancelPendingZipSession() {
+        sessionGeneration = UUID()
+        isBusy = false
+        pendingZipURL = nil
+        pendingZipSelectionContext = nil
+        pendingZipFileSelection = nil
+        zipPassword = ""
+        zipPasswordError = nil
+        didSelectZipFile = false
+        tempSession.clear()
+    }
+
     private func resetImportSession() {
+        sessionGeneration = UUID()
+        isBusy = false
         preview = nil
+        previewLedgerID = nil
         drafts = [:]
         historicalExpenses = []
         currentBillFileURL = nil
         currentBillFileName = nil
+        pendingZipURL = nil
+        pendingZipSelectionContext = nil
+        pendingZipFileSelection = nil
+        showZipPasswordSheet = false
+        zipPassword = ""
+        zipPasswordError = nil
+        zipSelectionContext = nil
+        didSelectZipFile = false
+        mappingSheetContext = nil
         errorMessage = nil
         tempSession.clear()
     }

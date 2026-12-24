@@ -47,13 +47,25 @@ public struct GenericColumnMapping: Codable, Sendable, Equatable {
     }
 }
 
+public struct InspectedTable: Sendable, Equatable {
+    public let headerRowIndex: Int
+    public let headers: [String]
+    public let sampleRows: [[String]]
+
+    public init(headerRowIndex: Int, headers: [String], sampleRows: [[String]]) {
+        self.headerRowIndex = headerRowIndex
+        self.headers = headers
+        self.sampleRows = sampleRows
+    }
+}
+
 public enum GenericCSVXLSXParser {
     private static let headerHints = [
         "日期", "时间", "金额", "支出", "收入", "摘要", "描述", "备注", "对方",
         "date", "amount", "description"
     ]
 
-    public static func inspectHeaders(fileURL: URL) throws -> (headers: [String], sampleRows: [[String]]) {
+    public static func inspectTable(fileURL: URL) throws -> InspectedTable {
         let rows = try BillParsingSupport.readTabularRows(from: fileURL, allowedExtensions: ["csv", "xlsx"])
         guard let headerIndex = detectHeaderRowIndex(in: rows) else {
             throw BillParserError.headerNotFound
@@ -63,7 +75,16 @@ public enum GenericCSVXLSXParser {
             .filter { !BillParsingSupport.isRowBlank($0) }
             .prefix(5)
             .map { $0.map(BillParsingSupport.normalizeCell) }
-        return (headers: headers, sampleRows: Array(sampleRows))
+        return InspectedTable(
+            headerRowIndex: headerIndex,
+            headers: headers,
+            sampleRows: Array(sampleRows)
+        )
+    }
+
+    public static func inspectHeaders(fileURL: URL) throws -> (headers: [String], sampleRows: [[String]]) {
+        let table = try inspectTable(fileURL: fileURL)
+        return (headers: table.headers, sampleRows: table.sampleRows)
     }
 
     public static func parse(fileURL: URL, mapping: GenericColumnMapping) throws -> BillParseResult {
