@@ -1,18 +1,37 @@
+import LedgerCore
 import SwiftUI
 
 struct RootTabView: View {
     @Environment(AppEnvironment.self) private var environment
 
+    @State private var quickEntryContext: QuickEntryLaunchContext?
+    @State private var didAutoLaunchQuickEntry = false
+
     var body: some View {
         TabView {
             Tab("明细", systemImage: "list.bullet.rectangle.portrait") {
-                NavigationStack {
-                    ContentUnavailableView(
-                        "明细",
-                        systemImage: "list.bullet.rectangle.portrait",
-                        description: Text("流水与快速记账将在后续任务接入")
-                    )
-                    .navigationTitle("明细")
+                ZStack(alignment: .bottomTrailing) {
+                    LedgerTabView { mode, refundParent, reimbursementExpenseID in
+                        quickEntryContext = QuickEntryLaunchContext(
+                            mode: mode,
+                            refundParent: refundParent,
+                            reimbursementExpenseID: reimbursementExpenseID
+                        )
+                    }
+
+                    Button {
+                        quickEntryContext = QuickEntryLaunchContext(mode: .expense)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 56, height: 56)
+                            .background(Circle().fill(Color.accentColor))
+                            .shadow(color: Color.accentColor.opacity(0.32), radius: 10, x: 0, y: 4)
+                    }
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 18)
+                    .accessibilityLabel("记一笔")
                 }
             }
 
@@ -53,5 +72,35 @@ struct RootTabView: View {
                 }
             }
         }
+        .sheet(item: $quickEntryContext) { context in
+            QuickEntrySheet(
+                initialMode: context.mode,
+                initialRefundParent: context.refundParent,
+                initialReimbursementExpenseID: context.reimbursementExpenseID
+            )
+        }
+        .onAppear {
+            if !didAutoLaunchQuickEntry && environment.launchToQuickEntry {
+                didAutoLaunchQuickEntry = true
+                quickEntryContext = QuickEntryLaunchContext(mode: .expense)
+            }
+        }
+    }
+}
+
+private struct QuickEntryLaunchContext: Identifiable {
+    let id = UUID()
+    let mode: EntryMode
+    let refundParent: TransactionDetail?
+    let reimbursementExpenseID: UUID?
+
+    init(
+        mode: EntryMode,
+        refundParent: TransactionDetail? = nil,
+        reimbursementExpenseID: UUID? = nil
+    ) {
+        self.mode = mode
+        self.refundParent = refundParent
+        self.reimbursementExpenseID = reimbursementExpenseID
     }
 }
