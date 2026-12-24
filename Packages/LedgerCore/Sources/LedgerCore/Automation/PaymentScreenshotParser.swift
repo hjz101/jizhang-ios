@@ -29,11 +29,11 @@ public enum PaymentScreenshotParser {
         options: [.caseInsensitive]
     )
     private static let labeledAmountRegex = try! NSRegularExpression(
-        pattern: #"(实付款|实际支付|实付|支付金额|付款金额|消费金额|扣款金额|退款金额|收款金额)\s*[：:]?\s*([+\-−])?\s*(人民币|RMB|CNY|¥|￥)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(元)?"#,
+        pattern: #"(实付金额|实付款|实际支付|实付|支付金额|付款金额|消费金额|扣款金额|退款金额|收款金额)\s*[：:]?\s*([+\-−])?\s*(人民币|RMB|CNY|¥|￥)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\d|\.\d)\s*(元)?"#,
         options: [.caseInsensitive]
     )
     private static let embeddedCurrencyRegex = try! NSRegularExpression(
-        pattern: #"([+\-−])?\s*(¥|￥|RMB|CNY)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)"#,
+        pattern: #"([+\-−])?\s*(¥|￥|RMB|CNY)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\d|\.\d)"#,
         options: [.caseInsensitive]
     )
     private static let bareLongDigitsRegex = try! NSRegularExpression(pattern: #"\d{8,}"#)
@@ -154,7 +154,7 @@ public enum PaymentScreenshotParser {
                 let hasCurrency = captureGroup(3, in: match, text: line) != nil || captureGroup(5, in: match, text: line) != nil
                 guard hasCurrency || rawNumber.contains(".") else { continue }
                 guard let minor = parsePositiveMinor(rawNumber) else { continue }
-                let score = label.contains("实付") ? 105 : 95
+                let score = (label.contains("实付") || label == "实际支付") ? 120 : 95
                 consider(AmountCandidate(
                     lineIndex: index,
                     minorUnits: minor,
@@ -197,6 +197,14 @@ public enum PaymentScreenshotParser {
         return .expense
     }
 
+    private static let nonMethodLineKeywords = [
+        "优惠", "立减", "折扣", "红包", "满减", "减免", "抵扣", "券", "补贴", "返现", "积分",
+        "单号", "订单号", "账单号", "流水号", "商户单号", "交易单号", "参考号", "编号"
+    ]
+    private static let paymentMethodMarkers = [
+        "余额宝", "零钱通", "零钱", "花呗", "白条", "银行", "卡", "微信", "支付宝"
+    ]
+
     private static func extractAccountHint(from lines: [String]) -> String? {
         for (index, line) in lines.enumerated() {
             guard let label = methodLabels.first(where: { line.hasPrefix($0) }) else {
@@ -209,16 +217,38 @@ public enum PaymentScreenshotParser {
             }
             if index + 1 < lines.count {
                 let nextLine = lines[index + 1]
-                if !nextLine.isEmpty
-                    && nextLine != "/"
-                    && !ignoreAmountKeywords.contains(where: { nextLine.contains($0) })
-                    && !methodLabels.contains(where: { nextLine.hasPrefix($0) })
-                    && !isStandaloneAmount(nextLine) {
+                if isValidAccountHintLine(nextLine) {
                     return nextLine
                 }
             }
         }
         return nil
+    }
+
+    private static func isValidAccountHintLine(_ line: String) -> Bool {
+        guard !line.isEmpty,
+              line != "/",
+              !methodLabels.contains(where: { line.hasPrefix($0) }),
+              !isStandaloneAmount(line),
+              !nonMethodLineKeywords.contains(where: { line.contains($0) }) else {
+            return false
+        }
+        let fullRange = NSRange(line.startIndex..<line.endIndex, in: line)
+        if bareLongDigitsRegex.firstMatch(in: line, options: [], range: fullRange) != nil {
+            return false
+        }
+        if line.contains("余额") || line.contains("额度") || line.contains("剩余") {
+            let hasAmountCue = line.contains("¥")
+                || line.contains("￥")
+                || line.rangeOfCharacter(from: .decimalDigits) != nil
+                || line.range(of: "RMB", options: .caseInsensitive) != nil
+                || line.range(of: "CNY", options: .caseInsensitive) != nil
+            guard !hasAmountCue,
+                  paymentMethodMarkers.contains(where: { line.contains($0) }) else {
+                return false
+            }
+        }
+        return true
     }
 
     private static func extractCardLast4(from text: String) -> String? {

@@ -456,3 +456,104 @@ private func makeInboxEnv() throws -> InboxTestEnv {
     #expect(confirmedTransfer.transaction.kind == .transfer)
     #expect(confirmedTransfer.transaction.counterpartyAccountID == env.creditCard.id)
 }
+
+@Test func screenshotSplitLineAccountHintPaidLabelPriorityAndRejectsSubCent() throws {
+    let splitMethodLines = [
+        "付款成功",
+        "盒马鲜生",
+        "¥138.60",
+        "优惠 -10.00",
+        "实付款 ¥128.60",
+        "付款方式",
+        "余额宝",
+        "账单号 202612240001"
+    ]
+    let draft = try #require(PaymentScreenshotParser.parse(lines: splitMethodLines))
+    #expect(draft.amountMinor == 12_860)
+    #expect(draft.merchant == "盒马鲜生")
+    #expect(draft.accountHint == "余额宝")
+
+    let actualAmountLines = [
+        "支付成功",
+        "美团外卖",
+        "-¥50.00",
+        "实付金额 ¥42.50",
+        "支付方式",
+        "零钱余额"
+    ]
+    let actualDraft = try #require(PaymentScreenshotParser.parse(lines: actualAmountLines))
+    #expect(actualDraft.amountMinor == 4_250)
+    #expect(actualDraft.accountHint == "零钱余额")
+
+    let balanceTrapMethodLines = [
+        "支付成功",
+        "星巴克",
+        "-¥35.00",
+        "支付方式",
+        "可用余额 ¥5,000.00"
+    ]
+    let trapDraft = try #require(PaymentScreenshotParser.parse(lines: balanceTrapMethodLines))
+    #expect(trapDraft.accountHint == nil)
+
+    #expect(PaymentScreenshotParser.parse(lines: ["支付成功", "实付 ¥12.345"]) == nil)
+    #expect(PaymentScreenshotParser.parse(lines: ["单价 ¥10.999/kg"]) == nil)
+}
+
+@Test func confirmRefundRejectsCrossLedgerParentAndRollsBack() throws {
+    let env = try makeInboxEnv()
+    let ledgerRepo = LedgerRepository(database: env.db)
+    let otherLedger = try ledgerRepo.createLedger(
+        name: "其他账本",
+        kind: .personal,
+        ownerID: env.ctx.userID
+    )
+    let otherAccount = try env.accountRepo.createAccount(
+        CreateAccountInput(
+            ledgerID: otherLedger.id,
+            name: "其他信用卡",
+            type: .creditCard,
+            initialBalanceMinor: 0,
+            actorID: env.ctx.userID
+        )
+    )
+    let nowMs = shanghaiMs(year: 2026, month: 12, day: 24, hour: 16, minute: 0)
+    let otherParent = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: otherLedger.id,
+            accountID: otherAccount.id,
+            categoryID: nil,
+            amountMinor: 50_000,
+            occurredAtMs: nowMs - 5_000,
+            merchant: "京东商城",
+            actorID: env.ctx.userID
+        )
+    )
+    let refundItem = try env.inboxRepo.enqueue(
+        ledgerID: env.ctx.ledgerID,
+        draft: ParsedAutomationDraft(
+            source: .bankSMS,
+            kind: .refund,
+            amountMinor: 20_000,
+            occurredAtMs: nowMs,
+            merchant: "京东商城",
+            confidence: 90,
+            rawText: "cross ledger refund"
+        ),
+        matchedAccountID: env.creditCard.id
+    )
+
+    #expect(throws: PendingInboxRepositoryError.crossLedgerReference(
+        expectedLedgerID: env.ctx.ledgerID,
+        entityID: otherParent.transaction.id
+    )) {
+        try env.inboxRepo.confirmItem(
+            id: refundItem.id,
+            accountID: env.creditCard.id,
+            categoryID: nil,
+            refundParentID: otherParent.transaction.id,
+            actorID: env.ctx.userID
+        )
+    }
+    #expect(try env.inboxRepo.pendingCount(ledgerID: env.ctx.ledgerID) == 1)
+}
+
