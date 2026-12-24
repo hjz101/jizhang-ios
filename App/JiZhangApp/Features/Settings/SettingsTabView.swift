@@ -49,6 +49,8 @@ struct SettingsTabView: View {
                             salaryCard
                         }
 
+                        importAndRulesCard
+
                         dataSecurityCard
 
                         aboutCard
@@ -309,6 +311,87 @@ struct SettingsTabView: View {
                 settingsButtonRow(title: "工资条记录与核对", systemImage: "banknote.fill") {
                     showSalarySlip = true
                 }
+            }
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private var importAndRulesCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "账单导入与规则")
+
+            VStack(spacing: 0) {
+                NavigationLink {
+                    BillImportCenterView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "tray.and.arrow.down.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(accent.opacity(0.14))
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("账单导入中心")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("导入微信、支付宝、建行及通用表格账单")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Divider().padding(.leading, 60).opacity(0.55)
+
+                NavigationLink {
+                    MerchantRulesView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.indigo)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.indigo.opacity(0.14))
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("商户归类规则")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("管理精确、正则与关键词自动分类规则")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
             .cardContainerStyle(padding: 0, cornerRadius: 22)
         }
