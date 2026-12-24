@@ -6,8 +6,70 @@ struct RootTabView: View {
 
     @State private var quickEntryContext: QuickEntryLaunchContext?
     @State private var didAutoLaunchQuickEntry = false
+    @State private var showRecoveryBackupSheet = false
+    @State private var recoveryErrorMessage: String?
 
     var body: some View {
+        Group {
+            if environment.isDatabaseUnavailable {
+                databaseRecoveryView
+            } else {
+                mainTabView
+            }
+        }
+        .onChange(of: environment.isDatabaseUnavailable) { _, unavailable in
+            if !unavailable {
+                showRecoveryBackupSheet = false
+                recoveryErrorMessage = nil
+            }
+        }
+    }
+
+    private var databaseRecoveryView: some View {
+        ContentUnavailableView {
+            Label("数据库暂不可用", systemImage: "exclamationmark.triangle.fill")
+        } description: {
+            VStack(spacing: 8) {
+                Text("本地账本未能正常重新打开。您可以尝试重新打开数据库，或直接从 .jizhangbackup 备份包恢复。")
+                if let recoveryErrorMessage {
+                    Text(recoveryErrorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        } actions: {
+            VStack(spacing: 12) {
+                Button("重试打开数据库") {
+                    do {
+                        try environment.retryOpenDatabase()
+                        recoveryErrorMessage = nil
+                    } catch {
+                        recoveryErrorMessage = friendlyAppError(error)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("从备份恢复") {
+                    showRecoveryBackupSheet = true
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .sheet(isPresented: $showRecoveryBackupSheet) {
+            NavigationStack {
+                BackupCenterView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") {
+                                showRecoveryBackupSheet = false
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    private var mainTabView: some View {
         TabView {
             Tab("明细", systemImage: "list.bullet.rectangle.portrait") {
                 ZStack(alignment: .bottomTrailing) {

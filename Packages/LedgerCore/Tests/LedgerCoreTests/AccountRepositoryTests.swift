@@ -213,7 +213,51 @@ private func makeSeededDB() throws -> (DatabaseManager, BootstrapContext, Ledger
     #expect(expenseCategories.count == 10)
     #expect(incomeCategories.count == 3)
     #expect(allCategories.count == 13)
-    #expect(try ledgerRepo.listCategories(ledgerID: sharedLedger.id, direction: nil).isEmpty)
+    let sharedCategories = try ledgerRepo.listCategories(ledgerID: sharedLedger.id, direction: nil)
+    #expect(sharedCategories.count == 13)
+    #expect(Set(sharedCategories.map(\.id)).isDisjoint(with: Set(allCategories.map(\.id))))
+}
+
+@Test func createSharedReservedLedgerSeedsDefaultCategoriesAndOutboxRows() throws {
+    let (db, _, ledgerRepo, _) = try makeSeededDB()
+    let ownerID = UUID()
+    let sharedLedger = try ledgerRepo.createLedger(
+        name: "家庭共享账本",
+        kind: .sharedReserved,
+        currencyCode: "CNY",
+        ownerID: ownerID
+    )
+
+    let expenseCategories = try ledgerRepo.listCategories(ledgerID: sharedLedger.id, direction: .expense)
+    let incomeCategories = try ledgerRepo.listCategories(ledgerID: sharedLedger.id, direction: .income)
+    let allCategories = try ledgerRepo.listCategories(ledgerID: sharedLedger.id, direction: nil)
+    #expect(expenseCategories.count == 10)
+    #expect(incomeCategories.count == 3)
+    #expect(allCategories.count == 13)
+    #expect(allCategories.allSatisfy { $0.isSystem && $0.createdBy == ownerID && $0.updatedBy == ownerID })
+
+    let outboxRows = try db.reader.read { db in
+        try Row.fetchAll(
+            db,
+            sql: """
+            SELECT entity_id, ledger_id, operation, payload_json
+            FROM sync_outbox
+            WHERE ledger_id = ? AND entity_type = 'category'
+            """,
+            arguments: [sharedLedger.id.uuidString]
+        )
+    }
+    #expect(outboxRows.count == allCategories.count)
+    let outboxIDs = Set(outboxRows.map { $0["entity_id"] as String })
+    #expect(outboxIDs == Set(allCategories.map(\.id.uuidString)))
+    for row in outboxRows {
+        #expect((row["ledger_id"] as String) == sharedLedger.id.uuidString)
+        #expect((row["operation"] as String) == "insert")
+        let payload: String = row["payload_json"]
+        let parsed = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: String]
+        #expect(parsed?["ledger_id"] == sharedLedger.id.uuidString)
+        #expect(parsed?["id"] == (row["entity_id"] as String))
+    }
 }
 
 @Test func accountMutationsEmitSyncOutbox() throws {

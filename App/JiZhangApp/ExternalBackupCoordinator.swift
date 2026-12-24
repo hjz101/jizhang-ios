@@ -8,6 +8,7 @@ enum ExternalBackupError: LocalizedError, Sendable {
     case invalidFolder
     case backupInProgress
     case bookmarkAccessFailed(String)
+    case backupFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum ExternalBackupError: LocalizedError, Sendable {
             "正在执行备份，请稍候再试。"
         case .bookmarkAccessFailed(let message):
             "无法访问备份文件夹（可能需要重新绑定）：\(message)"
+        case .backupFailed(let message):
+            "备份失败：\(message)"
         }
     }
 }
@@ -41,6 +44,8 @@ final class ExternalBackupCoordinator {
         let backupTimestampMs: Int64?
         let refreshedBookmark: Data?
         let isStale: Bool
+        let accessRevoked: Bool
+        let isWarning: Bool
         let errorMessage: String?
     }
 
@@ -210,11 +215,14 @@ final class ExternalBackupCoordinator {
         )
         apply(result, expectedGeneration: generation)
 
-        if let errorMessage = result.errorMessage {
-            throw ExternalBackupError.bookmarkAccessFailed(errorMessage)
+        if !result.isWarning, let errorMessage = result.errorMessage {
+            if result.accessRevoked {
+                throw ExternalBackupError.bookmarkAccessFailed(errorMessage)
+            }
+            throw ExternalBackupError.backupFailed(errorMessage)
         }
         guard let bundleURL = result.bundleURL else {
-            throw ExternalBackupError.bookmarkAccessFailed("备份包未生成。")
+            throw ExternalBackupError.backupFailed("备份包未生成。")
         }
         return bundleURL
     }
@@ -254,6 +262,8 @@ final class ExternalBackupCoordinator {
                 backupTimestampMs: nil,
                 refreshedBookmark: nil,
                 isStale: true,
+                accessRevoked: true,
+                isWarning: false,
                 errorMessage: error.localizedDescription
             )
         }
@@ -283,7 +293,8 @@ final class ExternalBackupCoordinator {
         var createdBundleURL: URL?
         var snapshotSucceeded = false
         var accessRevoked = false
-        var actionError: Error?
+        var actionErrorMessage: String?
+        var rotationErrorMessage: String?
 
         NSFileCoordinator().coordinate(
             writingItemAt: folderURL,
@@ -295,7 +306,7 @@ final class ExternalBackupCoordinator {
             guard fm.fileExists(atPath: coordinatedURL.path, isDirectory: &isDirectory),
                   isDirectory.boolValue else {
                 accessRevoked = true
-                actionError = ExternalBackupError.bookmarkAccessFailed("备份文件夹不存在或已被移动。")
+                actionErrorMessage = "备份文件夹不存在或已被移动。"
                 return
             }
 
@@ -306,7 +317,7 @@ final class ExternalBackupCoordinator {
                 try? fm.removeItem(at: probeURL)
             } catch {
                 accessRevoked = isAccessOrMissingError(error as NSError)
-                actionError = error
+                actionErrorMessage = error.localizedDescription
                 return
             }
 
@@ -317,30 +328,55 @@ final class ExternalBackupCoordinator {
                 )
                 createdBundleURL = bundleURL
                 snapshotSucceeded = true
+            } catch {
+                actionErrorMessage = error.localizedDescription
+                return
+            }
+
+            do {
                 try BackupService.rotateSnapshots(in: coordinatedURL, keepNewest: keepNewest)
             } catch {
-                actionError = error
+                rotationErrorMessage = error.localizedDescription
             }
         }
 
-        if let error = coordinationError ?? actionError {
-            if let coordinationError, isAccessOrMissingError(coordinationError) {
-                accessRevoked = true
-            }
+        if let coordinationError, isAccessOrMissingError(coordinationError) {
+            accessRevoked = true
+        }
+
+        if snapshotSucceeded {
+            let warningMessage = rotationErrorMessage.map { "备份已完成，但清理旧备份失败：\($0)" }
+                ?? coordinationError.map { "备份已完成，但目录协调提示异常：\($0.localizedDescription)" }
             return BackupExecutionResult(
                 bundleURL: createdBundleURL,
-                backupTimestampMs: snapshotSucceeded ? snapshotStartedAtMs : nil,
+                backupTimestampMs: snapshotStartedAtMs,
                 refreshedBookmark: refreshedBookmark,
                 isStale: remainingStale || accessRevoked,
-                errorMessage: error.localizedDescription
+                accessRevoked: accessRevoked,
+                isWarning: warningMessage != nil,
+                errorMessage: warningMessage
+            )
+        }
+
+        if let errorMessage = coordinationError?.localizedDescription ?? actionErrorMessage {
+            return BackupExecutionResult(
+                bundleURL: nil,
+                backupTimestampMs: nil,
+                refreshedBookmark: refreshedBookmark,
+                isStale: remainingStale || accessRevoked,
+                accessRevoked: accessRevoked,
+                isWarning: false,
+                errorMessage: errorMessage
             )
         }
 
         return BackupExecutionResult(
-            bundleURL: createdBundleURL,
-            backupTimestampMs: snapshotSucceeded ? snapshotStartedAtMs : nil,
+            bundleURL: nil,
+            backupTimestampMs: nil,
             refreshedBookmark: refreshedBookmark,
             isStale: remainingStale,
+            accessRevoked: false,
+            isWarning: false,
             errorMessage: nil
         )
     }

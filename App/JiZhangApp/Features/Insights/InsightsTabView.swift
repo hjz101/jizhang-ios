@@ -405,7 +405,7 @@ struct InsightsTabView: View {
                 let elapsedPct = roundedPercent(pace.elapsedMonthRatio)
                 let spentFraction = clampedFraction(pace.spentRatio)
                 let elapsedFraction = clampedFraction(pace.elapsedMonthRatio)
-                let barColor: Color = spentPct > 100 ? .red : (spentPct > elapsedPct + 10 ? .orange : .green)
+                let barColor: Color = pace.remainingMinor < 0 ? .red : (spentPct > elapsedPct + 10 ? .orange : .green)
 
                 HStack {
                     Text("已用 \(Money.format(pace.spentMinor, currencyCode: currencyCode)) / \(Money.format(pace.limitMinor, currencyCode: currencyCode))")

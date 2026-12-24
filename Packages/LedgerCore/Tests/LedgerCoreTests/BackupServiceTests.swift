@@ -644,3 +644,35 @@ import Testing
     let restoredCash = try #require(restoredBalances.first { $0.account.id == cash.id })
     #expect(restoredCash.balanceMinor == 88_800)
 }
+
+@Test func verifyBackupRejectsSymlinkedSQLitePayload() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let liveDBURL = dir.appendingPathComponent("live.sqlite")
+    let backupsDir = dir.appendingPathComponent("Backups")
+    let outsideSQLiteURL = dir.appendingPathComponent("outside.sqlite")
+
+    let db = try DatabaseManager(path: liveDBURL.path, backupsDirectory: nil)
+    _ = try db.bootstrapDefaultPersonalLedger(localUserID: UUID())
+    let validBundle = try BackupService.createSnapshot(db: db, destinationFolder: backupsDir)
+    try db.writer.close()
+
+    let symlinkBundle = dir.appendingPathComponent("symlinked.jizhangbackup")
+    try FileManager.default.copyItem(at: validBundle, to: symlinkBundle)
+    let bundledSQLiteURL = symlinkBundle.appendingPathComponent("database.sqlite")
+    try FileManager.default.moveItem(at: bundledSQLiteURL, to: outsideSQLiteURL)
+    try FileManager.default.createSymbolicLink(at: bundledSQLiteURL, withDestinationURL: outsideSQLiteURL)
+
+    #expect(throws: BackupError.missingPayload) {
+        _ = try BackupService.verifyBackup(at: symlinkBundle)
+    }
+    #expect(throws: BackupError.missingPayload) {
+        _ = try BackupService.restoreBackup(
+            from: symlinkBundle,
+            to: liveDBURL,
+            backupsDirectory: dir.appendingPathComponent("Safety")
+        )
+    }
+}

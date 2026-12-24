@@ -236,6 +236,7 @@ struct ReimbursementSettlementSheet: View {
             amountTexts = nextAmounts
             errorMessage = nil
         } catch {
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }
@@ -243,6 +244,7 @@ struct ReimbursementSettlementSheet: View {
     private func settleSelected() {
         do {
             guard let targetAccountID else {
+                statusMessage = nil
                 errorMessage = "请选择报销入账账户"
                 return
             }
@@ -251,10 +253,12 @@ struct ReimbursementSettlementSheet: View {
                 let raw = amountTexts[item.id] ?? plainMinorString(item.pendingMinor)
                 let minor = try Money.parseMinorUnits(raw)
                 guard minor > 0 else {
+                    statusMessage = nil
                     errorMessage = "核销金额必须大于 0"
                     return
                 }
                 guard minor <= item.pendingMinor else {
+                    statusMessage = nil
                     errorMessage = "「\(item.expense.merchant ?? item.expense.note ?? "垫付")」核销金额超过待报销余额"
                     return
                 }
@@ -262,6 +266,7 @@ struct ReimbursementSettlementSheet: View {
             }
 
             guard !allocations.isEmpty else {
+                statusMessage = nil
                 errorMessage = "请至少选择一笔待报销项目"
                 return
             }
@@ -287,6 +292,7 @@ struct ReimbursementSettlementSheet: View {
             }
             loadData()
         } catch {
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }
@@ -306,6 +312,7 @@ struct ReimbursementSettlementSheet: View {
             statusMessage = "已将剩余待报销金额转为个人支出"
             loadData()
         } catch {
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }

@@ -309,6 +309,7 @@ struct SalarySlipConfirmationSheet: View {
             }
             errorMessage = nil
         } catch {
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }
@@ -389,14 +390,17 @@ struct SalarySlipConfirmationSheet: View {
     private func save() {
         do {
             guard activeLedger?.kind == .personal else {
+                statusMessage = nil
                 errorMessage = "工资条仅支持个人账本"
                 return
             }
             guard let salaryAccountID, regularAccounts.contains(where: { $0.id == salaryAccountID }) else {
+                statusMessage = nil
                 errorMessage = "请选择有效的工资入账账户"
                 return
             }
             if let hfID = housingFundAccountID, !regularAccounts.contains(where: { $0.id == hfID }) {
+                statusMessage = nil
                 errorMessage = "所选公积金账户已失效，请重新选择"
                 return
             }
@@ -433,6 +437,7 @@ struct SalarySlipConfirmationSheet: View {
             editingRecordID = nil
             loadData(applyProfileIfNew: false)
         } catch {
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }
@@ -451,6 +456,7 @@ struct SalarySlipConfirmationSheet: View {
             statusMessage = "已删除 \(record.yearMonth) 工资条"
             loadData(applyProfileIfNew: true)
         } catch {
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }

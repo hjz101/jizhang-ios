@@ -137,7 +137,7 @@ struct BackupCenterView: View {
                             }
                         }
                     }
-                    .disabled(coordinator.isBackingUp)
+                    .disabled(coordinator.isBackingUp || environment.isDatabaseUnavailable)
 
                     Button(role: .destructive) {
                         showUnbindConfirmation = true
@@ -157,22 +157,25 @@ struct BackupCenterView: View {
                 } label: {
                     Label("一键导出备份包（.jizhangbackup）", systemImage: "shippingbox.fill")
                 }
+                .disabled(environment.isDatabaseUnavailable)
 
                 Button {
                     prepareDataExport(format: .csv)
                 } label: {
                     Label("全量 CSV 导出（免费永久开放）", systemImage: "tablecells")
                 }
+                .disabled(environment.isDatabaseUnavailable)
 
                 Button {
                     prepareDataExport(format: .json)
                 } label: {
                     Label("全量 JSON 导出（免费永久开放）", systemImage: "curlybraces")
                 }
+                .disabled(environment.isDatabaseUnavailable)
             } header: {
                 Text("手动导出（零锁定）")
             } footer: {
-                Text("CSV 与 JSON 导出当前活动账本全部有效记录，含完整拆单、退款冲减与报销字段。")
+                Text("CSV 导出当前活动账本的人类可读流水明细（UTF-8 BOM，兼容 Excel/Numbers）；JSON 完整导出拆单、退款冲减、报销关联与工资记录。")
             }
 
             Section {
@@ -217,6 +220,7 @@ struct BackupCenterView: View {
                 errorMessage = nil
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError {
+                    statusMessage = nil
                     errorMessage = friendlyAppError(error)
                 }
             }
@@ -262,10 +266,12 @@ struct BackupCenterView: View {
                 statusMessage = "已绑定外部备份目录：\(coordinator.boundFolderName ?? url.lastPathComponent)"
                 errorMessage = nil
             } catch {
+                statusMessage = nil
                 errorMessage = friendlyAppError(error)
             }
         case .failure(let error):
             if (error as NSError).code != NSUserCancelledError {
+                statusMessage = nil
                 errorMessage = friendlyAppError(error)
             }
         }
@@ -277,6 +283,7 @@ struct BackupCenterView: View {
             statusMessage = "备份成功：\(bundleURL.lastPathComponent)"
             errorMessage = nil
         } catch {
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }
@@ -301,6 +308,7 @@ struct BackupCenterView: View {
             errorMessage = nil
         } catch {
             exportDocument = nil
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }
@@ -331,6 +339,7 @@ struct BackupCenterView: View {
             errorMessage = nil
         } catch {
             exportDocument = nil
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }
@@ -342,6 +351,7 @@ struct BackupCenterView: View {
             stageAndVerifyBackup(from: url)
         case .failure(let error):
             if (error as NSError).code != NSUserCancelledError {
+                statusMessage = nil
                 errorMessage = friendlyAppError(error)
             }
         }
@@ -362,7 +372,18 @@ struct BackupCenterView: View {
 
         do {
             try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
-            try fm.copyItem(at: sourceURL, to: stagedBundleURL)
+            var coordinationError: NSError?
+            var copyError: Error?
+            NSFileCoordinator().coordinate(readingItemAt: sourceURL, options: [], error: &coordinationError) { coordinatedURL in
+                do {
+                    try fm.copyItem(at: coordinatedURL, to: stagedBundleURL)
+                } catch {
+                    copyError = error
+                }
+            }
+            if let error = coordinationError ?? copyError {
+                throw error
+            }
             let manifest = try BackupService.verifyBackup(at: stagedBundleURL)
             pendingRestorePreview = PendingRestorePreview(
                 stagingDir: stagingDir,
@@ -372,6 +393,7 @@ struct BackupCenterView: View {
             errorMessage = nil
         } catch {
             try? fm.removeItem(at: stagingDir)
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }
@@ -391,6 +413,7 @@ struct BackupCenterView: View {
             statusMessage = "恢复完成：共 \(manifest.ledgerCount) 个账本，\(manifest.transactionCount) 条流水"
             errorMessage = nil
         } catch {
+            statusMessage = nil
             errorMessage = friendlyAppError(error)
         }
     }

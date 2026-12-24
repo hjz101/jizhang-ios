@@ -112,6 +112,17 @@ final class AppEnvironment {
         lastMutationAtMs = max(nowMs, lastMutationAtMs)
     }
 
+    func retryOpenDatabase() throws {
+        do {
+            try reloadDatabase(preferredLedgerID: activeLedgerID)
+            isDatabaseUnavailable = false
+            refreshToken &+= 1
+        } catch {
+            isDatabaseUnavailable = true
+            throw error
+        }
+    }
+
     @discardableResult
     func restoreDatabase(from bundleURL: URL) throws -> BackupManifest {
         guard !externalBackupCoordinator.isBackingUp else {
@@ -129,7 +140,9 @@ final class AppEnvironment {
         _ = try BackupService.verifyBackup(at: bundleURL)
 
         let previousLedgerID = activeLedgerID
-        try databaseManager.writer.close()
+        if !isDatabaseUnavailable {
+            try databaseManager.writer.close()
+        }
 
         do {
             let manifest = try BackupService.restoreBackup(

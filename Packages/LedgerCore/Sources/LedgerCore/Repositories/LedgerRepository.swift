@@ -22,7 +22,8 @@ public struct LedgerRepository: Sendable {
         }
     }
 
-    /// Creates a ledger with its owner member row and isolated system receivable account atomically.
+    /// Creates a ledger with its owner member row, isolated system receivable account,
+    /// and default Chinese categories atomically.
     public func createLedger(
         name: String,
         kind: LedgerKind,
@@ -107,6 +108,13 @@ public struct LedgerRepository: Sendable {
                 ledgerID: ledger.id,
                 operation: .insert,
                 payloadJSON: encodeSyncPayload(receivable),
+                nowMs: nowMs
+            )
+
+            try DatabaseManager.seedDefaultCategories(
+                in: db,
+                ledgerID: ledger.id,
+                actorID: ownerID,
                 nowMs: nowMs
             )
 

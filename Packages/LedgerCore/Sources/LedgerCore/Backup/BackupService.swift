@@ -32,13 +32,30 @@ public struct BackupManifest: Codable, Sendable, Equatable {
     }
 }
 
-public enum BackupError: Error, Equatable, Sendable {
+public enum BackupError: Error, LocalizedError, Equatable, Sendable {
     case missingPayload
     case invalidManifest
     case checksumMismatch
     case corruptSQLite
     case incompatibleFormatVersion
     case ioFailure(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingPayload:
+            "备份包缺少必要文件。"
+        case .invalidManifest:
+            "备份清单损坏或格式无效。"
+        case .checksumMismatch:
+            "备份校验失败（文件可能已篡改或损坏）。"
+        case .corruptSQLite:
+            "备份数据库完整性检查未通过。"
+        case .incompatibleFormatVersion:
+            "备份格式版本不兼容。"
+        case .ioFailure(let message):
+            "文件读写失败：\(message)"
+        }
+    }
 }
 
 public struct RecurringRuleSnapshot: Codable, FetchableRecord, TableRecord, Sendable, Equatable, Identifiable {
@@ -643,8 +660,11 @@ public enum BackupService {
     }
 
     private static func isRegularFile(at url: URL, fileManager: FileManager) -> Bool {
-        var isDir: ObjCBool = false
-        return fileManager.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+        guard let attrs = try? fileManager.attributesOfItem(atPath: url.path),
+              let fileType = attrs[.type] as? FileAttributeType else {
+            return false
+        }
+        return fileType == .typeRegular
     }
 
     private static func sanitizeFilenamePrefix(_ prefix: String) -> String {

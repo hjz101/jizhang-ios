@@ -72,7 +72,11 @@ struct MonthlySummaryCard: View {
         let elapsedFraction = clampedFraction(pace.elapsedMonthRatio)
         let spentPercent = integerPercent(pace.spentRatio)
         let elapsedPercent = integerPercent(pace.elapsedMonthRatio)
-        let barColor = paceColor(spentPercent: spentPercent, elapsedPercent: elapsedPercent)
+        let barColor = paceColor(
+            isOverspent: pace.remainingMinor < 0,
+            spentPercent: spentPercent,
+            elapsedPercent: elapsedPercent
+        )
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -145,8 +149,8 @@ struct MonthlySummaryCard: View {
         return NSDecimalNumber(decimal: bounded).intValue
     }
 
-    private func paceColor(spentPercent: Int, elapsedPercent: Int) -> Color {
-        if spentPercent > 100 { return .red }
+    private func paceColor(isOverspent: Bool, spentPercent: Int, elapsedPercent: Int) -> Color {
+        if isOverspent { return .red }
         if spentPercent > elapsedPercent + 10 { return .orange }
         return .green
     }

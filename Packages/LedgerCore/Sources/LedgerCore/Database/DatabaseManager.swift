@@ -205,37 +205,12 @@ public final class DatabaseManager: Sendable {
                 nowMs: nowMs
             )
 
-            for (index, seed) in Self.defaultCategories.enumerated() {
-                let categoryID = UUID()
-                try db.execute(
-                    sql: """
-                    INSERT INTO categories (
-                        id, ledger_id, parent_id, name, icon, color_token,
-                        direction, sort_order, is_system,
-                        created_by, updated_by, created_at, updated_at, sync_version
-                    ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 0)
-                    """,
-                    arguments: [
-                        categoryID.uuidString, ledgerID.uuidString,
-                        seed.name, seed.icon, seed.colorToken, seed.direction, index,
-                        localUserID.uuidString, localUserID.uuidString, nowMs, nowMs
-                    ]
-                )
-                try SyncOutboxWriter.record(
-                    db,
-                    entityType: .category,
-                    entityID: categoryID,
-                    ledgerID: ledgerID,
-                    operation: .insert,
-                    payloadJSON: Self.encodeJSON([
-                        "id": categoryID.uuidString,
-                        "ledger_id": ledgerID.uuidString,
-                        "name": seed.name,
-                        "direction": seed.direction
-                    ]),
-                    nowMs: nowMs
-                )
-            }
+            try Self.seedDefaultCategories(
+                in: db,
+                ledgerID: ledgerID,
+                actorID: localUserID,
+                nowMs: nowMs
+            )
 
             return BootstrapContext(
                 ledgerID: ledgerID,
@@ -345,6 +320,45 @@ public final class DatabaseManager: Sendable {
         let icon: String
         let colorToken: String
         let direction: String
+    }
+
+    static func seedDefaultCategories(
+        in db: Database,
+        ledgerID: UUID,
+        actorID: UUID,
+        nowMs: Int64
+    ) throws {
+        for (index, seed) in defaultCategories.enumerated() {
+            let categoryID = UUID()
+            try db.execute(
+                sql: """
+                INSERT INTO categories (
+                    id, ledger_id, parent_id, name, icon, color_token,
+                    direction, sort_order, is_system,
+                    created_by, updated_by, created_at, updated_at, sync_version
+                ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 0)
+                """,
+                arguments: [
+                    categoryID.uuidString, ledgerID.uuidString,
+                    seed.name, seed.icon, seed.colorToken, seed.direction, index,
+                    actorID.uuidString, actorID.uuidString, nowMs, nowMs
+                ]
+            )
+            try SyncOutboxWriter.record(
+                db,
+                entityType: .category,
+                entityID: categoryID,
+                ledgerID: ledgerID,
+                operation: .insert,
+                payloadJSON: encodeJSON([
+                    "id": categoryID.uuidString,
+                    "ledger_id": ledgerID.uuidString,
+                    "name": seed.name,
+                    "direction": seed.direction
+                ]),
+                nowMs: nowMs
+            )
+        }
     }
 
     private static let defaultCategories: [CategorySeed] = [
