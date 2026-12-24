@@ -76,6 +76,8 @@ final class AppEnvironment {
     private(set) var transactionRepository: TransactionRepository
     private(set) var salaryRepository: SalaryRepository
     private(set) var budgetRepository: BudgetRepository
+    private(set) var recurringRuleRepository: RecurringRuleRepository
+    private(set) var syncEngine: SyncEngine
     private(set) var insightsService: InsightsService
     private(set) var merchantRuleRepository: MerchantRuleRepository
     private(set) var columnMappingTemplateRepository: ColumnMappingTemplateRepository
@@ -166,6 +168,8 @@ final class AppEnvironment {
         self.transactionRepository = TransactionRepository(database: db)
         self.salaryRepository = SalaryRepository(database: db)
         self.budgetRepository = BudgetRepository(database: db)
+        self.recurringRuleRepository = RecurringRuleRepository(database: db)
+        self.syncEngine = SyncEngine(database: db)
         self.insightsService = InsightsService(database: db)
         self.merchantRuleRepository = merchantRuleRepo
         self.columnMappingTemplateRepository = ColumnMappingTemplateRepository(database: db)
@@ -292,6 +296,8 @@ final class AppEnvironment {
         transactionRepository = TransactionRepository(database: newDB)
         salaryRepository = SalaryRepository(database: newDB)
         budgetRepository = BudgetRepository(database: newDB)
+        recurringRuleRepository = RecurringRuleRepository(database: newDB)
+        syncEngine = SyncEngine(database: newDB)
         insightsService = InsightsService(database: newDB)
         merchantRuleRepository = newMerchantRuleRepo
         columnMappingTemplateRepository = ColumnMappingTemplateRepository(database: newDB)

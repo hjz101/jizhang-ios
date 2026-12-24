@@ -18,6 +18,10 @@ struct InsightsTabView: View {
     @State private var budgetPace: BudgetPace?
     @State private var investmentPnL: InvestmentPnLSummary?
     @State private var annualCompensation: AnnualCompensationSummary?
+    @State private var upcomingBills: [UpcomingRecurringBill] = []
+    @State private var subscriptionCandidates: [DetectedSubscriptionCandidate] = []
+    @State private var monthlyReview: MonthlyReviewSummary?
+    @State private var annualReview: AnnualReviewSummary?
 
     @State private var selectedDay: DailySpendPoint?
     @State private var showBudgetEditor = false
@@ -25,6 +29,13 @@ struct InsightsTabView: View {
 
     private static let gregorianCalendar = Calendar(identifier: .gregorian)
     private static let weekdayHeaders = ["日", "一", "二", "三", "四", "五", "六"]
+    private static let shortDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy/MM/dd"
+        return formatter
+    }()
 
     init() {
         let comps = Self.gregorianCalendar.dateComponents([.year, .month], from: Date())
@@ -72,6 +83,12 @@ struct InsightsTabView: View {
                             summaryCard(monthlySummary)
                         }
 
+                        recurringRadarCard
+
+                        if let monthlyReview {
+                            monthlyReviewCard(monthlyReview)
+                        }
+
                         trendChartCard
 
                         categoryBreakdownCard
@@ -79,6 +96,10 @@ struct InsightsTabView: View {
                         dailyHeatmapCard
 
                         budgetPaceCard
+
+                        if let annualReview {
+                            annualReviewCard(annualReview)
+                        }
 
                         if let investmentPnL {
                             investmentPnLCard(investmentPnL)
@@ -169,6 +190,449 @@ struct InsightsTabView: View {
                 summaryMetric(title: "可支配收入", value: summary.disposableIncomeMinor, tint: incomeColor)
                 summaryMetric(title: "总薪酬（含公积金）", value: summary.totalCompensationIncomeMinor, tint: accent)
                 summaryMetric(title: "净结余", value: summary.netCashFlowMinor, tint: summary.netCashFlowMinor >= 0 ? incomeColor : expenseColor, showSign: true)
+            }
+        }
+        .cardContainerStyle(padding: 16, cornerRadius: 22)
+    }
+
+    private var recurringRadarCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let expenseBills = upcomingBills.filter { $0.rule.kind == .expense }
+        let sameCurrencyExpenseBills = expenseBills.filter { $0.rule.currencyCode == currencyCode }
+        let upcomingExpenseMinor = sameCurrencyExpenseBills.reduce(Int64(0)) { $0 + $1.rule.amountMinor }
+        let hasOtherCurrency = expenseBills.contains { $0.rule.currencyCode != currencyCode }
+        let overdueCount = upcomingBills.filter(\.isOverdue).count
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("固定支出与订阅雷达", systemImage: "repeat.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                GlassEffectContainer(spacing: 4) {
+                    NavigationLink {
+                        RecurringRulesView()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("管理规则")
+                                .font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+            }
+
+            HStack(spacing: 10) {
+                radarMetric(
+                    title: "未来 30 天待处理",
+                    valueText: "\(upcomingBills.count) 笔",
+                    subtitle: overdueCount > 0 ? "含 \(overdueCount) 笔已逾期" : "按期提醒",
+                    tint: overdueCount > 0 ? .red : .primary
+                )
+
+                radarMetric(
+                    title: "预计固定支出",
+                    valueText: Money.format(upcomingExpenseMinor, currencyCode: currencyCode),
+                    subtitle: hasOtherCurrency ? "含其他币种未折算" : "\(expenseBills.count) 笔支出规则",
+                    tint: environment.themeAccent.expenseColor(for: colorScheme)
+                )
+
+                radarMetric(
+                    title: "疑似订阅",
+                    valueText: "\(subscriptionCandidates.count) 项",
+                    subtitle: subscriptionCandidates.isEmpty ? "暂无新发现" : "可一键转规则",
+                    tint: subscriptionCandidates.isEmpty ? .secondary : .orange
+                )
+            }
+        }
+        .cardContainerStyle(padding: 16, cornerRadius: 22)
+    }
+
+    private func radarMetric(title: String, valueText: String, subtitle: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(valueText)
+                .font(.subheadline.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(subtitle)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045))
+        )
+    }
+
+    private func monthlyReviewCard(_ review: MonthlyReviewSummary) -> some View {
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let expenseColor = environment.themeAccent.expenseColor(for: colorScheme)
+        let savingRateText = review.savingRate.map { "\(roundedPercent($0))%" } ?? "—"
+        let savingRateColor: Color = {
+            guard let rate = review.savingRate else { return .secondary }
+            return rate >= 0 ? incomeColor : expenseColor
+        }()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("月度复盘与异常消费")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(review.anomalies.isEmpty ? "无异常消费" : "异常 \(review.anomalies.count) 笔")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(review.anomalies.isEmpty ? incomeColor : .orange)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule().fill((review.anomalies.isEmpty ? incomeColor : .orange).opacity(colorScheme == .dark ? 0.20 : 0.12))
+                    )
+            }
+
+            HStack(spacing: 8) {
+                deltaBadge(
+                    title: "支出环比",
+                    deltaMinor: review.momExpenseDeltaMinor,
+                    deltaRatio: review.momExpenseDeltaRatio
+                )
+                deltaBadge(
+                    title: "支出同比",
+                    deltaMinor: review.yoyExpenseDeltaMinor,
+                    deltaRatio: review.yoyExpenseDeltaRatio
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("储蓄率")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(savingRateText)
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(savingRateColor)
+                        .lineLimit(1)
+                    Text(review.savingRate == nil ? "无可用收入" : "结余/可支配")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045))
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("分类变动 Top 5")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                if review.topCategoryChanges.isEmpty {
+                    Text("与上月相比暂无分类净支出变化。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(review.topCategoryChanges.prefix(5))) { item in
+                        let deltaColor: Color = item.deltaMinor > 0 ? expenseColor : (item.deltaMinor < 0 ? incomeColor : .secondary)
+                        HStack(spacing: 10) {
+                            Image(systemName: item.icon ?? "tag.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(LedgerTheme.color(for: item.colorToken))
+                                .frame(width: 26, height: 26)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(LedgerTheme.color(for: item.colorToken).opacity(0.14))
+                                )
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.categoryName)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                Text("上月 \(Money.format(item.previousMinor, currencyCode: currencyCode)) → 本月 \(Money.format(item.currentMinor, currencyCode: currencyCode))")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(Money.format(item.deltaMinor, currencyCode: currencyCode, showSign: true))
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(deltaColor)
+                                if let ratio = item.deltaRatio {
+                                    Text(formatSignedPercent(ratio))
+                                        .font(.caption2)
+                                        .monospacedDigit()
+                                        .foregroundStyle(deltaColor)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: review.anomalies.isEmpty ? "checkmark.shield" : "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(review.anomalies.isEmpty ? incomeColor : .orange)
+                    Text("异常高额消费提示")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+
+                if review.anomalies.isEmpty {
+                    Text("本月未检测到显著高于近 6 个月基线的高额消费。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(review.anomalies) { anomaly in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(anomaly.merchantOrNote)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(anomaly.categoryName)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06)))
+                                Spacer(minLength: 4)
+                                Text(Money.format(anomaly.netAmountMinor, currencyCode: currencyCode))
+                                    .font(.subheadline.weight(.bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(expenseColor)
+                            }
+
+                            HStack(spacing: 6) {
+                                Text("基线 \(Money.format(anomaly.baselineMinor, currencyCode: currencyCode))")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                Text("\(Self.formatMultiple(anomaly.multiple))x")
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.orange.opacity(colorScheme == .dark ? 0.22 : 0.14)))
+                                Spacer(minLength: 4)
+                                Text(Self.shortDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(anomaly.occurredAt) / 1000.0)))
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Text(anomaly.reason)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.75)
+                        )
+                    }
+                }
+            }
+        }
+        .cardContainerStyle(padding: 16, cornerRadius: 22)
+    }
+
+    private func deltaBadge(title: String, deltaMinor: Int64, deltaRatio: Decimal?) -> some View {
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let expenseColor = environment.themeAccent.expenseColor(for: colorScheme)
+        // Spending increase is unfavorable (expenseColor); decrease is favorable (incomeColor).
+        let tint: Color = deltaMinor > 0 ? expenseColor : (deltaMinor < 0 ? incomeColor : .secondary)
+        let ratioText = deltaRatio.map(formatSignedPercent) ?? "无基期"
+
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(Money.format(deltaMinor, currencyCode: currencyCode, showSign: true))
+                .font(.caption.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+            Text(ratioText)
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045))
+        )
+    }
+
+    private func annualReviewCard(_ review: AnnualReviewSummary) -> some View {
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let expenseColor = environment.themeAccent.expenseColor(for: colorScheme)
+        let savingRateText = review.savingRate.map { "\(roundedPercent($0))%" } ?? "—"
+        let savingRateColor: Color = {
+            guard let rate = review.savingRate else { return .secondary }
+            return rate >= 0 ? incomeColor : expenseColor
+        }()
+        let yoyColor: Color = review.yoyExpenseDeltaMinor > 0 ? expenseColor : (review.yoyExpenseDeltaMinor < 0 ? incomeColor : .secondary)
+        let topThree = Array(review.topCategories.prefix(3))
+        let positiveTotal = review.topCategories.filter { $0.netAmountMinor > 0 }.reduce(Int64(0)) { $0 + $1.netAmountMinor }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("\(String(review.year)) 年度复盘")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(review.yoyExpenseDeltaRatio.map { "同比 \(formatSignedPercent($0))" } ?? "无去年基期")
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(yoyColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(yoyColor.opacity(colorScheme == .dark ? 0.20 : 0.12)))
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                summaryMetric(title: "全年净支出", value: review.totalNetExpenseMinor, tint: .primary)
+                summaryMetric(title: "全年可支配收入", value: review.totalDisposableIncomeMinor, tint: incomeColor)
+                summaryMetric(
+                    title: "全年净结余",
+                    value: review.netSavingsMinor,
+                    tint: review.netSavingsMinor >= 0 ? incomeColor : expenseColor,
+                    showSign: true
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("全年储蓄率")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(savingRateText)
+                        .font(.headline.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(savingRateColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(11)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045))
+                )
+            }
+
+            HStack {
+                Text("支出同比变动")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(Money.format(review.yoyExpenseDeltaMinor, currencyCode: currencyCode, showSign: true))
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(yoyColor)
+                Text("（去年 \(Money.format(review.previousYearNetExpenseMinor, currencyCode: currencyCode))）")
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Text("最高支出月份")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let peak = review.peakExpenseMonth {
+                    Text("\(peak.month) 月 · \(Money.format(peak.netExpenseMinor, currencyCode: currencyCode))")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                } else {
+                    Text("暂无数据")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("年度支出 Top 3 分类")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                if topThree.isEmpty {
+                    Text("本年度暂无分类支出记录。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(topThree.enumerated()), id: \.element.id) { index, item in
+                        let sharePct: Int = (positiveTotal > 0 && item.netAmountMinor > 0)
+                            ? roundedPercent(Decimal(item.netAmountMinor) / Decimal(positiveTotal))
+                            : 0
+                        HStack(spacing: 10) {
+                            Text("\(index + 1)")
+                                .font(.caption2.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18, height: 18)
+                                .background(Circle().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06)))
+
+                            Image(systemName: item.icon ?? "tag.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(LedgerTheme.color(for: item.colorToken))
+                                .frame(width: 24, height: 24)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(LedgerTheme.color(for: item.colorToken).opacity(0.14))
+                                )
+
+                            Text(item.categoryName)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+
+                            Spacer()
+
+                            if positiveTotal > 0 && item.netAmountMinor > 0 {
+                                Text("\(sharePct)%")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Text(Money.format(item.netAmountMinor, currencyCode: currencyCode))
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                        }
+                    }
+                }
             }
         }
         .cardContainerStyle(padding: 16, cornerRadius: 22)
@@ -629,6 +1093,28 @@ struct InsightsTabView: View {
                 toMs: range.toMs
             )
 
+            let now = Date()
+            upcomingBills = try environment.recurringRuleRepository.upcomingBills(
+                ledgerID: ledgerID,
+                withinDays: 30,
+                referenceDate: now
+            )
+            subscriptionCandidates = try environment.recurringRuleRepository.detectSubscriptionCandidates(
+                ledgerID: ledgerID,
+                referenceDate: now
+            )
+            monthlyReview = try environment.insightsService.monthlyReview(
+                ledgerID: ledgerID,
+                year: selectedYear,
+                month: selectedMonth,
+                refundMode: refundMode
+            )
+            annualReview = try environment.insightsService.annualReview(
+                ledgerID: ledgerID,
+                year: selectedYear,
+                refundMode: refundMode
+            )
+
             if ledger?.kind == .personal {
                 annualCompensation = try environment.salaryRepository.annualSummary(
                     ledgerID: ledgerID,
@@ -641,6 +1127,18 @@ struct InsightsTabView: View {
         } catch {
             errorMessage = friendlyAppError(error)
         }
+    }
+
+    private func formatSignedPercent(_ ratio: Decimal) -> String {
+        let pct = roundedPercent(ratio)
+        return pct > 0 ? "+\(pct)%" : "\(pct)%"
+    }
+
+    private static func formatMultiple(_ value: Decimal) -> String {
+        var input = value
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &input, 1, .plain)
+        return rounded.isNaN ? "0" : String(describing: rounded)
     }
 
     private func chartDouble(_ minorUnits: Int64) -> Double {
