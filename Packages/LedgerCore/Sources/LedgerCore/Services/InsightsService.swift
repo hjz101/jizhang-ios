@@ -487,6 +487,18 @@ public struct InsightsService: Sendable {
             transactionIDs: Array(splitExpenseIDs)
         )
 
+        var writeOffSplitIDs: [UUID] = []
+        for expense in writeOffExpenses where expense.isSplit {
+            if let splits = splitsByTxID[expense.id] {
+                writeOffSplitIDs.append(contentsOf: splits.map(\.id))
+            }
+        }
+        let refundOffsetsBySplitID = try fetchRefundOffsetsBySplitID(
+            in: db,
+            ledgerID: ledgerIDString,
+            splitIDs: writeOffSplitIDs
+        )
+
         var events = ReportEvents()
 
         for tx in baseTransactions {
@@ -559,7 +571,8 @@ public struct InsightsService: Sendable {
                 : (expense.writtenOffAt ?? expense.occurredAt)
             let allocations = allocateWriteOff(
                 expense: expense,
-                splits: splitsByTxID[expense.id] ?? []
+                splits: splitsByTxID[expense.id] ?? [],
+                refundOffsetsBySplitID: refundOffsetsBySplitID
             )
             for allocation in allocations where allocation.amountMinor != 0 {
                 events.expensePostings.append(
@@ -591,42 +604,95 @@ public struct InsightsService: Sendable {
         return events
     }
 
-    /// Allocates a write-off across splits with `reimbursableMinor > 0`, giving any rounding remainder
-    /// to the largest reimbursable split (earliest in deterministic order on ties).
+    /// Allocates a write-off across splits weighted by remaining reimbursable amount after active
+    /// per-split refund offsets, falling back to original `reimbursableMinor` when all remaining
+    /// weights are zero. Remainder goes to the largest weight (earliest on ties).
     private func allocateWriteOff(
         expense: Transaction,
-        splits: [TransactionSplit]
+        splits: [TransactionSplit],
+        refundOffsetsBySplitID: [UUID: Int64]
     ) -> [(categoryID: UUID?, amountMinor: Int64)] {
         guard expense.isSplit else {
             return [(expense.categoryID, expense.writtenOffMinor)]
         }
-        let reimbursableSplits = splits.filter { $0.reimbursableMinor > 0 }
-        guard !reimbursableSplits.isEmpty else {
+        let remainingWeighted = splits.compactMap { split -> (categoryID: UUID, weight: Int64)? in
+            let remaining = max(0, split.reimbursableMinor - (refundOffsetsBySplitID[split.id] ?? 0))
+            return remaining > 0 ? (split.categoryID, remaining) : nil
+        }
+        let weighted: [(categoryID: UUID, weight: Int64)]
+        if !remainingWeighted.isEmpty {
+            weighted = remainingWeighted
+        } else {
+            weighted = splits.compactMap { $0.reimbursableMinor > 0 ? ($0.categoryID, $0.reimbursableMinor) : nil }
+        }
+        guard !weighted.isEmpty else {
             return [(expense.categoryID, expense.writtenOffMinor)]
         }
-        if reimbursableSplits.count == 1 {
-            return [(reimbursableSplits[0].categoryID, expense.writtenOffMinor)]
+        if weighted.count == 1 {
+            return [(weighted[0].categoryID, expense.writtenOffMinor)]
         }
 
-        let totalReimbursable = reimbursableSplits.reduce(Int128(0)) { $0 + Int128($1.reimbursableMinor) }
-        var shares = Array(repeating: Int64(0), count: reimbursableSplits.count)
+        let totalWeight = weighted.reduce(Int128(0)) { $0 + Int128($1.weight) }
+        var shares = Array(repeating: Int64(0), count: weighted.count)
         var distributed: Int64 = 0
         var largestIndex = 0
-        var largestReimbursable = reimbursableSplits[0].reimbursableMinor
+        var largestWeight = weighted[0].weight
 
-        for (index, split) in reimbursableSplits.enumerated() {
-            let numerator = Int128(expense.writtenOffMinor) * Int128(split.reimbursableMinor)
-            let share = Int64(numerator / totalReimbursable)
+        for (index, item) in weighted.enumerated() {
+            let numerator = Int128(expense.writtenOffMinor) * Int128(item.weight)
+            let share = Int64(numerator / totalWeight)
             shares[index] = share
             distributed += share
-            if split.reimbursableMinor > largestReimbursable {
-                largestReimbursable = split.reimbursableMinor
+            if item.weight > largestWeight {
+                largestWeight = item.weight
                 largestIndex = index
             }
         }
 
         shares[largestIndex] += expense.writtenOffMinor - distributed
-        return zip(reimbursableSplits, shares).map { ($0.categoryID, $1) }
+        return zip(weighted, shares).map { ($0.categoryID, $1) }
+    }
+
+    private func fetchRefundOffsetsBySplitID(
+        in db: Database,
+        ledgerID: String,
+        splitIDs: [UUID]
+    ) throws -> [UUID: Int64] {
+        guard !splitIDs.isEmpty else { return [:] }
+        var result: [UUID: Int64] = [:]
+        let chunkSize = 500
+        var startIndex = 0
+        while startIndex < splitIDs.count {
+            let endIndex = min(startIndex + chunkSize, splitIDs.count)
+            let chunkStrings = splitIDs[startIndex..<endIndex].map(\.uuidString)
+            let placeholders = Array(repeating: "?", count: chunkStrings.count).joined(separator: ", ")
+            var arguments: [DatabaseValueConvertible] = [ledgerID, TransactionKind.refund.rawValue]
+            arguments.append(contentsOf: chunkStrings)
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                SELECT parent_split_id,
+                       SUM(refund_reimbursable_offset_minor) AS offset_minor
+                FROM transactions
+                WHERE ledger_id = ?
+                  AND kind = ?
+                  AND deleted_at IS NULL
+                  AND parent_split_id IN (\(placeholders))
+                GROUP BY parent_split_id
+                """,
+                arguments: StatementArguments(arguments)
+            )
+            for row in rows {
+                guard let idString: String = row["parent_split_id"],
+                      let splitID = UUID(uuidString: idString) else {
+                    continue
+                }
+                let offset: Int64 = row["offset_minor"]
+                result[splitID] = offset
+            }
+            startIndex = endIndex
+        }
+        return result
     }
 
     private func fetchFeeCategoryID(in db: Database, ledgerID: String) throws -> UUID? {

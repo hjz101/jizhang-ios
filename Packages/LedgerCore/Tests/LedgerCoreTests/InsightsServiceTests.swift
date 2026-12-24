@@ -529,3 +529,52 @@ private func makeInsightsTestEnv() throws -> InsightsTestEnv {
     #expect(breakdown.first { $0.categoryID == env.hotelCategory.id }?.netAmountMinor == 67)
     #expect(breakdown.first { $0.categoryID == env.diningCategory.id }?.netAmountMinor == 33)
 }
+
+@Test func splitWriteOffSubtractsPerSplitRefundReimbursableOffsets() throws {
+    let env = try makeInsightsTestEnv()
+
+    let detail = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debitCard.id,
+            amountMinor: 80_000,
+            splits: [
+                SplitInput(categoryID: env.hotelCategory.id, amountMinor: 60_000, reimbursableMinor: 60_000),
+                SplitInput(categoryID: env.diningCategory.id, amountMinor: 20_000, reimbursableMinor: 20_000)
+            ],
+            occurredAtMs: utcMs(year: 2026, month: 4, day: 10),
+            actorID: env.ctx.userID
+        )
+    )
+    let hotelSplit = detail.splits.first { $0.categoryID == env.hotelCategory.id }!
+
+    // Refund the entire ¥600 Hotel reimbursable split; only Dining's ¥200 receivable remains.
+    _ = try env.txRepo.createRefund(
+        CreateRefundInput(
+            parentTransactionID: detail.id,
+            parentSplitID: hotelSplit.id,
+            accountID: env.debitCard.id,
+            amountMinor: 60_000,
+            reimbursableOffsetMinor: 60_000,
+            occurredAtMs: utcMs(year: 2026, month: 4, day: 15),
+            actorID: env.ctx.userID
+        )
+    )
+
+    // Write off the remaining ¥200 receivable; 100% must land on Dining, ¥0 on Hotel.
+    _ = try env.txRepo.writeOffReimbursement(
+        expenseID: detail.id,
+        amountMinor: 20_000,
+        writtenOffAtMs: utcMs(year: 2026, month: 4, day: 20),
+        actorID: env.ctx.userID
+    )
+
+    let breakdown = try env.insights.categoryBreakdown(
+        ledgerID: env.ctx.ledgerID,
+        year: 2026,
+        month: 4,
+        refundMode: .byOccurrenceMonth
+    )
+    #expect((breakdown.first { $0.categoryID == env.hotelCategory.id }?.netAmountMinor ?? 0) == 0)
+    #expect(breakdown.first { $0.categoryID == env.diningCategory.id }?.netAmountMinor == 20_000)
+}
