@@ -7,6 +7,7 @@ struct RootTabView: View {
 
     @State private var quickEntryContext: QuickEntryLaunchContext?
     @State private var stagedImportContext: StagedImportContext?
+    @State private var workLogLaunchContext: WorkLogLaunchContext?
     @State private var activeStagedImportURL: URL?
     @State private var didAutoLaunchQuickEntry = false
     @State private var showRecoveryBackupSheet = false
@@ -160,7 +161,11 @@ struct RootTabView: View {
                 SettingsTabView()
             }
         }
-        .sheet(item: $quickEntryContext) { context in
+        .sheet(item: $quickEntryContext, onDismiss: {
+            guard quickEntryContext == nil else { return }
+            consumePendingStagedImport()
+            presentPendingWorkLogIfReady()
+        }) { context in
             QuickEntrySheet(
                 initialMode: context.mode,
                 initialRefundParent: context.refundParent,
@@ -175,6 +180,7 @@ struct RootTabView: View {
                 StagedBillImportStore.removeStagedItem(at: url)
             }
             consumePendingStagedImport()
+            presentPendingWorkLogIfReady()
         }) { context in
             NavigationStack {
                 BillImportCenterView(initialStagedFileURL: context.url)
@@ -187,12 +193,40 @@ struct RootTabView: View {
                     }
             }
         }
+        .sheet(item: $workLogLaunchContext, onDismiss: {
+            guard workLogLaunchContext == nil else { return }
+            consumePendingStagedImport()
+            presentPendingWorkLogIfReady()
+        }) { context in
+            switch context {
+            case .checkIn(let ledgerID, let profiles, let initialProfileID, let workDate, let existingLog):
+                WorkLogCheckInSheet(
+                    ledgerID: ledgerID,
+                    profiles: profiles,
+                    initialProfileID: initialProfileID,
+                    initialWorkDate: workDate,
+                    existingLog: existingLog
+                )
+            case .home(let initialWorkDate):
+                NavigationStack {
+                    WorkHoursHomeView(initialWorkDate: initialWorkDate)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") {
+                                    workLogLaunchContext = nil
+                                }
+                            }
+                        }
+                }
+            }
+        }
         .onAppear {
             consumePendingStagedImport()
             consumePendingOpenWorkLogDate()
+            presentPendingWorkLogIfReady()
             if !didAutoLaunchQuickEntry && environment.launchToQuickEntry {
                 didAutoLaunchQuickEntry = true
-                if stagedImportContext == nil {
+                if stagedImportContext == nil && workLogLaunchContext == nil {
                     quickEntryContext = QuickEntryLaunchContext(mode: .expense)
                 }
             }
@@ -200,19 +234,28 @@ struct RootTabView: View {
         .onChange(of: environment.pendingStagedImportURL) { _, _ in
             consumePendingStagedImport()
         }
+        .onChange(of: environment.pendingOpenWorkLogDate) { _, _ in
+            presentPendingWorkLogIfReady()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .jiZhangOpenWorkLogRequested)) { notification in
             guard !environment.isDatabaseUnavailable else { return }
             let workDate = WorkNotificationScheduler.consumeStoredPendingOpenWorkLogDate()
                 ?? (notification.userInfo?["work_date"] as? String)
             if let workDate {
-                // Task 4 connects environment.pendingOpenWorkLogDate to WorkLogCheckInSheet.
                 environment.pendingOpenWorkLogDate = workDate
+                presentPendingWorkLogIfReady()
             }
         }
     }
 
     private func consumePendingStagedImport() {
-        guard let url = environment.consumeStagedImportURL() else { return }
+        guard !environment.isDatabaseUnavailable,
+              stagedImportContext == nil,
+              quickEntryContext == nil,
+              workLogLaunchContext == nil,
+              let url = environment.consumeStagedImportURL() else {
+            return
+        }
         activeStagedImportURL = url
         stagedImportContext = StagedImportContext(url: url)
     }
@@ -221,8 +264,73 @@ struct RootTabView: View {
         guard let workDate = WorkNotificationScheduler.consumeStoredPendingOpenWorkLogDate() else {
             return
         }
-        // Task 4 connects environment.pendingOpenWorkLogDate to WorkLogCheckInSheet.
         environment.pendingOpenWorkLogDate = workDate
+    }
+
+    private func presentPendingWorkLogIfReady() {
+        guard !environment.isDatabaseUnavailable,
+              workLogLaunchContext == nil,
+              stagedImportContext == nil,
+              quickEntryContext == nil else {
+            return
+        }
+        guard let workDate = environment.consumeOpenWorkLogDate() else { return }
+
+        guard let ledgerID = try? environment.workLogRepository.resolvePersonalWorkLedgerID(
+            preferredLedgerID: environment.activeLedgerID
+        ) else {
+            workLogLaunchContext = .home(initialWorkDate: workDate)
+            return
+        }
+
+        let activeProfiles = (try? environment.workLogRepository.listProfiles(
+            ledgerID: ledgerID,
+            includeInactive: false
+        )) ?? []
+
+        guard !activeProfiles.isEmpty else {
+            workLogLaunchContext = .home(initialWorkDate: workDate)
+            return
+        }
+
+        let unlogged = (try? environment.workLogRepository.unloggedActiveProfiles(
+            ledgerID: ledgerID,
+            workDate: workDate
+        )) ?? []
+        let targetProfile = unlogged.first ?? activeProfiles[0]
+        let existingLog = (try? environment.workLogRepository.listLogs(
+            profileID: targetProfile.id,
+            fromDate: workDate,
+            toDate: workDate
+        ))?.first
+
+        workLogLaunchContext = .checkIn(
+            ledgerID: ledgerID,
+            profiles: activeProfiles,
+            initialProfileID: targetProfile.id,
+            workDate: workDate,
+            existingLog: existingLog
+        )
+    }
+}
+
+private enum WorkLogLaunchContext: Identifiable {
+    case checkIn(
+        ledgerID: UUID,
+        profiles: [WorkProfile],
+        initialProfileID: UUID,
+        workDate: String,
+        existingLog: WorkLog?
+    )
+    case home(initialWorkDate: String)
+
+    var id: String {
+        switch self {
+        case .checkIn(_, _, let profileID, let workDate, let existingLog):
+            "checkin-\(profileID.uuidString)-\(workDate)-\(existingLog?.id.uuidString ?? "new")"
+        case .home(let initialWorkDate):
+            "home-\(initialWorkDate)"
+        }
     }
 }
 
