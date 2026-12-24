@@ -175,11 +175,24 @@ private enum AutomationIntentExecutor {
         draft: ParsedAutomationDraft,
         shouldSaveDirectly: (UUID?) -> Bool
     ) throws -> String {
-        let paths = try AppEnvironment.sharedDatabasePaths()
-        let database = try DatabaseManager(
-            path: paths.databaseURL.path,
-            backupsDirectory: paths.backupsDirectoryURL
-        )
+        let database: DatabaseManager
+        let ownsDatabase: Bool
+        if let activeDatabase = AppEnvironment.activeDatabaseManager() {
+            database = activeDatabase
+            ownsDatabase = false
+        } else {
+            let paths = try AppEnvironment.sharedDatabasePaths()
+            database = try DatabaseManager(
+                path: paths.databaseURL.path,
+                backupsDirectory: paths.backupsDirectoryURL
+            )
+            ownsDatabase = true
+        }
+        defer {
+            if ownsDatabase {
+                try? database.writer.close()
+            }
+        }
 
         let defaults = UserDefaults.standard
         let storedUserID = defaults.string(forKey: AppEnvironment.Keys.localUserID)
@@ -208,11 +221,18 @@ private enum AutomationIntentExecutor {
             .map(\.account)
             .filter { $0.type != .receivable }
 
+        let expectedDirection: CategoryDirection? = switch draft.kind {
+        case .expense, .refund: .expense
+        case .income: .income
+        case .transfer, .reimbursementSettlement, .salaryCredit, .balanceAdjustment: nil
+        }
+
         let ruleRepo = MerchantRuleRepository(database: database)
         let ruleMatch = try ruleRepo.match(
             ledgerID: ledgerID,
             merchant: draft.merchant ?? "",
-            itemDescription: draft.note ?? ""
+            itemDescription: draft.note ?? "",
+            direction: expectedDirection
         )
 
         let matchedAccount = matchAccount(

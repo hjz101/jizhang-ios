@@ -41,6 +41,7 @@ public final class DatabaseManager: Sendable {
 
         var config = Configuration()
         config.foreignKeysEnabled = true
+        config.busyMode = .timeout(5.0)
         let pool = try DatabasePool(path: path, configuration: config)
         let migrator = Self.makeMigrator()
 
@@ -62,6 +63,7 @@ public final class DatabaseManager: Sendable {
     public static func inMemory() throws -> DatabaseManager {
         var config = Configuration()
         config.foreignKeysEnabled = true
+        config.busyMode = .timeout(5.0)
         let queue = try DatabaseQueue(configuration: config)
         try makeMigrator().migrate(queue)
         return DatabaseManager(writer: queue)

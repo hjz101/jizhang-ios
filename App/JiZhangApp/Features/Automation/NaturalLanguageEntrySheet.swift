@@ -476,7 +476,7 @@ struct NaturalLanguageEntrySheet: View {
             incomeCategories = orderedCategories(allCategories.filter { $0.direction == .income })
             recentExpenses = try environment.transactionRepository.fetchRecentExpenses(
                 ledgerID: ledger.id,
-                limit: 30
+                limit: 300
             )
 
             let validAccountIDs = Set(fetchedAccounts.map(\.id))

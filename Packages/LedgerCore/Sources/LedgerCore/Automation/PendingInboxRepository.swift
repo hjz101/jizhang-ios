@@ -220,8 +220,20 @@ public struct PendingInboxRepository: Sendable {
 
             let targetKind = overrideKind ?? item.kind
             let resolvedAmount = amountMinor ?? item.amountMinor
-            let resolvedMerchant = merchant ?? item.merchant
-            let resolvedNote = note ?? item.note
+            let resolvedMerchant: String?
+            if let merchant {
+                let trimmed = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+                resolvedMerchant = trimmed.isEmpty ? nil : trimmed
+            } else {
+                resolvedMerchant = item.merchant
+            }
+            let resolvedNote: String?
+            if let note {
+                let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                resolvedNote = trimmed.isEmpty ? nil : trimmed
+            } else {
+                resolvedNote = item.note
+            }
             let resolvedOccurredAt = occurredAtMs ?? item.occurredAt
 
             let detail: TransactionDetail

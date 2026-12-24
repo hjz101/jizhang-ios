@@ -1436,4 +1436,121 @@ struct ImportPipelineTests {
             )
         }
     }
+
+    @Test("MerchantRuleRepository.match respects direction fallback on dual-direction merchants")
+    func merchantRuleMatchDirectionFallback() throws {
+        let env = try makeImportEnv()
+        _ = try env.ruleRepo.upsertRule(
+            ledgerID: env.ctx.ledgerID,
+            pattern: "双边商户",
+            matchType: .exact,
+            targetCategoryID: env.incomeOtherCategory.id
+        )
+        _ = try env.ruleRepo.upsertRule(
+            ledgerID: env.ctx.ledgerID,
+            pattern: "双边",
+            matchType: .contains,
+            targetCategoryID: env.diningCategory.id
+        )
+
+        let expenseMatch = try env.ruleRepo.match(
+            ledgerID: env.ctx.ledgerID,
+            merchant: "双边商户",
+            itemDescription: "",
+            direction: .expense
+        )
+        #expect(expenseMatch?.categoryID == env.diningCategory.id)
+
+        let incomeMatch = try env.ruleRepo.match(
+            ledgerID: env.ctx.ledgerID,
+            merchant: "双边商户",
+            itemDescription: "",
+            direction: .income
+        )
+        #expect(incomeMatch?.categoryID == env.incomeOtherCategory.id)
+    }
+
+    @Test("matchAccount does not match base wallet hint 零钱 to distinct fund wallet 零钱通")
+    func matchAccountBlocksBaseWalletHintToFundWallet() throws {
+        let db = try DatabaseManager.inMemory()
+        let ctx = try db.bootstrapDefaultPersonalLedger(localUserID: UUID())
+        let accountRepo = AccountRepository(database: db)
+        let pipeline = ImportPipeline(database: db)
+        let fundWallet = try accountRepo.createAccount(
+            CreateAccountInput(
+                ledgerID: ctx.ledgerID,
+                name: "零钱通",
+                type: .digitalWallet,
+                initialBalanceMinor: 0,
+                actorID: ctx.userID
+            )
+        )
+        let t0 = baseMs()
+        let preview = try pipeline.preparePreview(
+            ledgerID: ctx.ledgerID,
+            parseResult: BillParseResult(
+                source: .wechat,
+                records: [
+                    RawBillRecord(
+                        externalTxID: "WALLET-GUARD-1",
+                        occurredAtMs: t0,
+                        direction: .expense,
+                        amountMinor: 1_200,
+                        counterparty: "测试商店",
+                        itemDescription: "矿泉水",
+                        paymentMethod: "零钱",
+                        rawLineSummary: "w1"
+                    )
+                ],
+                skippedRowCount: 0,
+                periodStartMs: t0,
+                periodEndMs: t0
+            ),
+            defaultAccountID: nil
+        )
+        #expect(preview.rows[0].suggestedAccountID != fundWallet.id)
+        #expect(preview.rows[0].suggestedAccountID == nil)
+    }
+
+    @Test("Unlinked refund fallback matches existing income within 5 minutes as suspected duplicate")
+    func unlinkedRefundFallbackFuzzyMatchesExistingIncome() throws {
+        let env = try makeImportEnv()
+        let t0 = baseMs()
+        _ = try env.txRepo.createIncome(
+            CreateIncomeInput(
+                ledgerID: env.ctx.ledgerID,
+                accountID: env.alipayWallet.id,
+                categoryID: env.incomeOtherCategory.id,
+                amountMinor: 8_800,
+                occurredAtMs: t0 + 120_000,
+                merchant: "无原单退款店",
+                note: "手工录入",
+                actorID: env.ctx.userID
+            )
+        )
+        let preview = try env.pipeline.preparePreview(
+            ledgerID: env.ctx.ledgerID,
+            parseResult: BillParseResult(
+                source: .alipay,
+                records: [
+                    RawBillRecord(
+                        externalTxID: "UNLINKED-REFUND-DUP-1",
+                        occurredAtMs: t0,
+                        direction: .income,
+                        amountMinor: 8_800,
+                        counterparty: "无原单退款店",
+                        itemDescription: "退款",
+                        rawLineSummary: "r1"
+                    )
+                ],
+                skippedRowCount: 0,
+                periodStartMs: t0,
+                periodEndMs: t0
+            ),
+            defaultAccountID: env.alipayWallet.id
+        )
+        #expect(preview.rows[0].suggestedAction == .income)
+        #expect(preview.rows[0].duplicateStatus == .suspectedDuplicate)
+        #expect(preview.suspectedDuplicateCount == 1)
+    }
 }

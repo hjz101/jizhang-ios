@@ -579,3 +579,19 @@ private func makeSmartTestEnv() throws -> SmartTestEnv {
     }
     #expect(capturedRequest == nil)
 }
+
+@Test func byokBuildCompletionsURLPreservesQueryAndRejectsInvalidFragmentsOrHosts() {
+    let built = BYOKLLMParser.buildCompletionsURL(from: "https://api.example.com/v1?api-version=2025")
+    #expect(built?.absoluteString == "https://api.example.com/v1/chat/completions?api-version=2025")
+    #expect(BYOKLLMParser.isAllowedEndpointString("https://api.example.com/v1?api-version=2025"))
+
+    let trailingSlash = BYOKLLMParser.buildCompletionsURL(from: "https://api.example.com/v1/?api-version=2025")
+    #expect(trailingSlash?.absoluteString == "https://api.example.com/v1/chat/completions?api-version=2025")
+
+    #expect(BYOKLLMParser.buildCompletionsURL(from: "https://api.example.com/v1?api-version=2025#frag") == nil)
+    #expect(!BYOKLLMParser.isAllowedEndpointString("https://api.example.com/v1?api-version=2025#frag"))
+    #expect(!BYOKLLMParser.isAllowedEndpointString("https://user:pass@api.example.com/v1"))
+    #expect(!BYOKLLMParser.isAllowedEndpointString("http://api.example.com/v1"))
+    #expect(!BYOKLLMParser.isAllowedEndpointString("https:///v1"))
+    #expect(BYOKLLMParser.isAllowedEndpointString("http://127.0.0.1:11434/v1"))
+}

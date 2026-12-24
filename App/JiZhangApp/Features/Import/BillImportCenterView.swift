@@ -694,6 +694,9 @@ struct BillImportCenterView: View {
                                     Button(account.name) {
                                         var updated = draft
                                         updated.accountID = account.id
+                                        if updated.action == .transfer, updated.counterpartyAccountID == account.id {
+                                            updated.counterpartyAccountID = nil
+                                        }
                                         updated.shouldImport = true
                                         drafts[row.id] = updated
                                     }
@@ -904,6 +907,7 @@ struct BillImportCenterView: View {
                             )
                             .submitLabel(.done)
                             .onSubmit {
+                                guard !isBusy, !zipPassword.isEmpty else { return }
                                 attemptZipExtraction()
                             }
 
@@ -1173,6 +1177,8 @@ struct BillImportCenterView: View {
                     }
                 default:
                     pendingZipURL = nil
+                    zipPassword = ""
+                    zipPasswordError = nil
                     showZipPasswordSheet = false
                     tempSession.clear()
                     errorMessage = friendlyImportError(archiveError)
@@ -1181,6 +1187,8 @@ struct BillImportCenterView: View {
                 guard generation == sessionGeneration else { return }
                 isBusy = false
                 pendingZipURL = nil
+                zipPassword = ""
+                zipPasswordError = nil
                 showZipPasswordSheet = false
                 tempSession.clear()
                 errorMessage = friendlyImportError(error)

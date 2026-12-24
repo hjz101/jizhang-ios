@@ -383,6 +383,20 @@ public struct ImportPipeline: Sendable {
                     }
                 }
 
+                if isRefundCandidate {
+                    if let parent = Self.bestRefundParent(
+                        for: record,
+                        expenses: refundExpenses,
+                        refundedByExpenseID: refundedByExpenseID
+                    ) {
+                        suggestedAction = .refund
+                        suggestedRefundParentID = parent.id
+                        suggestedCategoryID = parent.categoryID
+                    } else {
+                        suggestedAction = .income
+                    }
+                }
+
                 var duplicateStatus: ImportDuplicateStatus = .unique
                 if let extID = record.externalTxID,
                    existingExternalIDs.contains(extID) || seenExternalIDs.contains(extID) {
@@ -395,7 +409,6 @@ public struct ImportPipeline: Sendable {
                     if Self.hasFuzzyDuplicate(
                         for: record,
                         suggestedAction: suggestedAction,
-                        isRefundCandidate: isRefundCandidate,
                         candidates: fuzzyCandidates
                     ) {
                         duplicateStatus = .suspectedDuplicate
@@ -403,24 +416,13 @@ public struct ImportPipeline: Sendable {
                     }
                 }
 
-                if isRefundCandidate {
-                    if let parent = Self.bestRefundParent(
-                        for: record,
-                        expenses: refundExpenses,
-                        refundedByExpenseID: refundedByExpenseID
-                    ) {
-                        suggestedAction = .refund
-                        suggestedRefundParentID = parent.id
-                        suggestedCategoryID = parent.categoryID
-                        // Reserve only non-duplicate refunds so one batch cannot over-allocate a parent expense.
-                        if duplicateStatus == .unique {
-                            let (nextTotal, overflow) = (refundedByExpenseID[parent.id] ?? 0)
-                                .addingReportingOverflow(record.amountMinor)
-                            refundedByExpenseID[parent.id] = overflow ? Int64.max : nextTotal
-                        }
-                    } else {
-                        suggestedAction = .income
-                    }
+                // Reserve only non-duplicate refunds so one batch cannot over-allocate a parent expense.
+                if suggestedAction == .refund,
+                   let parentID = suggestedRefundParentID,
+                   duplicateStatus == .unique {
+                    let (nextTotal, overflow) = (refundedByExpenseID[parentID] ?? 0)
+                        .addingReportingOverflow(record.amountMinor)
+                    refundedByExpenseID[parentID] = overflow ? Int64.max : nextTotal
                 }
 
                 var ruleDefaultAccountID: UUID?
@@ -1115,7 +1117,6 @@ public struct ImportPipeline: Sendable {
     private static func hasFuzzyDuplicate(
         for record: RawBillRecord,
         suggestedAction: ImportSuggestedAction,
-        isRefundCandidate: Bool,
         candidates: [Transaction]
     ) -> Bool {
         for tx in candidates {
@@ -1126,19 +1127,16 @@ public struct ImportPipeline: Sendable {
             guard diff <= fuzzyWindowMs else { continue }
 
             let compatible: Bool
-            if isRefundCandidate || suggestedAction == .refund {
+            if suggestedAction == .refund {
                 compatible = (tx.kind == .refund)
             } else if suggestedAction == .transfer || record.direction == .neutral {
                 compatible = (tx.kind == .transfer)
+            } else if suggestedAction == .income {
+                compatible = (tx.kind == .income || tx.kind == .salaryCredit)
+            } else if suggestedAction == .expense {
+                compatible = (tx.kind == .expense)
             } else {
-                switch record.direction {
-                case .expense:
-                    compatible = (tx.kind == .expense)
-                case .income:
-                    compatible = (tx.kind == .income || tx.kind == .salaryCredit)
-                case .neutral:
-                    compatible = (tx.kind == .transfer)
-                }
+                compatible = false
             }
             if compatible { return true }
         }
@@ -1283,9 +1281,22 @@ public struct ImportPipeline: Sendable {
             .max(by: { $0.name.count < $1.name.count }) {
             return contained
         }
-        // 3. Account name contains hint
+        func allowsFundWalletMatch(_ accountNameLowercased: String) -> Bool {
+            if accountNameLowercased.contains("零钱通") && !lowerHint.contains("零钱通") {
+                return false
+            }
+            if accountNameLowercased.contains("余额宝") && !lowerHint.contains("余额宝") {
+                return false
+            }
+            return true
+        }
+
+        // 3. Account name contains hint (never reverse-match base hints to distinct fund wallets).
         if lowerHint.count >= 2,
-           let reverse = pool.first(where: { $0.name.lowercased().contains(lowerHint) }) {
+           let reverse = pool.first(where: { account in
+               let name = account.name.lowercased()
+               return name.contains(lowerHint) && allowsFundWalletMatch(name)
+           }) {
             return reverse
         }
         // 4. Common Chinese bank / wallet aliases (distinct funds never alias base wallets).
@@ -1306,7 +1317,9 @@ public struct ImportPipeline: Sendable {
         for (triggers, nameTokens, fallbackType, stopOnMiss) in aliasGroups
         where triggers.contains(where: { rawHint.contains($0) }) {
             for token in nameTokens {
-                if let match = pool.first(where: { $0.name.contains(token) }) {
+                if let match = pool.first(where: {
+                    $0.name.contains(token) && allowsFundWalletMatch($0.name.lowercased())
+                }) {
                     return match
                 }
             }

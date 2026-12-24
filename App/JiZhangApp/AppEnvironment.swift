@@ -83,6 +83,12 @@ final class AppEnvironment {
     private(set) var pendingInboxRepository: PendingInboxRepository
     private(set) var smartEntryCoordinator: SmartEntryCoordinator
 
+    private nonisolated static let activeDatabaseBox = ActiveDatabaseBox()
+
+    nonisolated static func activeDatabaseManager() -> DatabaseManager? {
+        activeDatabaseBox.get()
+    }
+
     nonisolated static func sharedDatabasePaths() throws -> (databaseURL: URL, backupsDirectoryURL: URL) {
         let appSupportURL = try FileManager.default.url(
             for: .applicationSupportDirectory,
@@ -154,6 +160,7 @@ final class AppEnvironment {
         let merchantRuleRepo = MerchantRuleRepository(database: db)
         self.activeLedgerID = initialLedgerID
         self.databaseManager = db
+        Self.activeDatabaseBox.set(db)
         self.ledgerRepository = ledgerRepo
         self.accountRepository = AccountRepository(database: db)
         self.transactionRepository = TransactionRepository(database: db)
@@ -220,6 +227,7 @@ final class AppEnvironment {
             refreshToken &+= 1
         } catch {
             isDatabaseUnavailable = true
+            Self.activeDatabaseBox.set(nil)
             throw error
         }
     }
@@ -242,6 +250,7 @@ final class AppEnvironment {
 
         let previousLedgerID = activeLedgerID
         if !isDatabaseUnavailable {
+            Self.activeDatabaseBox.set(nil)
             try databaseManager.writer.close()
         }
 
@@ -277,6 +286,7 @@ final class AppEnvironment {
 
         let newMerchantRuleRepo = MerchantRuleRepository(database: newDB)
         databaseManager = newDB
+        Self.activeDatabaseBox.set(newDB)
         ledgerRepository = newLedgerRepo
         accountRepository = AccountRepository(database: newDB)
         transactionRepository = TransactionRepository(database: newDB)
@@ -339,6 +349,19 @@ final class AppEnvironment {
                 Self.readBYOKConfiguration(from: defaultsBox.storage)
             }
         )
+    }
+}
+
+private final class ActiveDatabaseBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var database: DatabaseManager?
+
+    func get() -> DatabaseManager? {
+        lock.withLock { database }
+    }
+
+    func set(_ newValue: DatabaseManager?) {
+        lock.withLock { database = newValue }
     }
 }
 

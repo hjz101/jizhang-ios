@@ -218,7 +218,8 @@ public struct MerchantRuleRepository: Sendable {
     public func match(
         ledgerID: UUID,
         merchant: String,
-        itemDescription: String
+        itemDescription: String,
+        direction: CategoryDirection? = nil
     ) throws -> MerchantRuleMatch? {
         try database.reader.read { db in
             let rules = try Self.fetchOrderedRules(in: db, ledgerID: ledgerID)
@@ -226,6 +227,9 @@ public struct MerchantRuleRepository: Sendable {
                 .filter(Column("ledger_id") == ledgerID.uuidString && Column("deleted_at") == nil)
                 .fetchAll(db)
             let activeCategoryIDs = Set(activeCategories.map(\.id))
+            let allowedCategoryIDs: Set<UUID>? = direction.map { targetDirection in
+                Set(activeCategories.filter { $0.direction == targetDirection }.map(\.id))
+            }
             let activeAccountIDs = Set(
                 try Account
                     .filter(
@@ -242,7 +246,8 @@ public struct MerchantRuleRepository: Sendable {
                 activeCategoryIDs: activeCategoryIDs,
                 activeAccountIDs: activeAccountIDs,
                 merchant: merchant,
-                itemDescription: itemDescription
+                itemDescription: itemDescription,
+                allowedCategoryIDs: allowedCategoryIDs
             )
         }
     }

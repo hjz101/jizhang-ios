@@ -396,3 +396,20 @@ import Testing
     let snapshotsAfterReopen = try FileManager.default.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: nil)
     #expect(snapshotsAfterReopen.count == 1)
 }
+
+@Test func databaseConfiguresFiveSecondBusyTimeout() throws {
+    let memDB = try DatabaseManager.inMemory()
+    let memTimeout = try memDB.reader.read { db in
+        try Int.fetchOne(db, sql: "PRAGMA busy_timeout")
+    }
+    #expect(memTimeout == 5_000)
+
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let fileDB = try DatabaseManager(path: dir.appendingPathComponent("ledger.sqlite").path, backupsDirectory: nil)
+    let fileTimeout = try fileDB.writer.write { db in
+        try Int.fetchOne(db, sql: "PRAGMA busy_timeout")
+    }
+    #expect(fileTimeout == 5_000)
+}

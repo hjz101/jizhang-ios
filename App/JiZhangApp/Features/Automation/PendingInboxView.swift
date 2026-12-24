@@ -456,7 +456,7 @@ struct PendingInboxView: View {
             )
             recentExpenses = try environment.transactionRepository.fetchRecentExpenses(
                 ledgerID: ledger.id,
-                limit: 30
+                limit: 300
             )
             let fetchedItems = try environment.pendingInboxRepository.listPending(ledgerID: ledger.id)
             items = fetchedItems
@@ -528,8 +528,8 @@ struct PendingInboxView: View {
                 categoryID: (item.kind == .expense || item.kind == .income) ? draft.categoryID : nil,
                 counterpartyAccountID: item.kind == .transfer ? draft.counterpartyAccountID : nil,
                 refundParentID: item.kind == .refund ? draft.refundParentID : nil,
-                merchant: draft.merchantText.nonEmpty,
-                note: draft.noteText.nonEmpty,
+                merchant: draft.merchantText,
+                note: draft.noteText,
                 actorID: environment.localUserID
             )
             let label = draft.merchantText.nonEmpty ?? Self.kindLabel(item.kind)

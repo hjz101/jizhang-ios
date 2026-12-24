@@ -557,3 +557,58 @@ private func makeInboxEnv() throws -> InboxTestEnv {
     #expect(try env.inboxRepo.pendingCount(ledgerID: env.ctx.ledgerID) == 1)
 }
 
+@Test func confirmItemClearsMerchantAndNoteOnExplicitEmptyStringAndPreservesOnNil() throws {
+    let env = try makeInboxEnv()
+    let nowMs = shanghaiMs(year: 2026, month: 12, day: 24, hour: 17, minute: 0)
+
+    let itemToClear = try env.inboxRepo.enqueue(
+        ledgerID: env.ctx.ledgerID,
+        draft: ParsedAutomationDraft(
+            source: .shortcut,
+            kind: .expense,
+            amountMinor: 2_500,
+            occurredAtMs: nowMs,
+            merchant: "原始商户",
+            note: "原始备注",
+            confidence: 90,
+            rawText: "clear test"
+        ),
+        matchedAccountID: env.creditCard.id
+    )
+    let cleared = try env.inboxRepo.confirmItem(
+        id: itemToClear.id,
+        accountID: env.creditCard.id,
+        categoryID: nil,
+        merchant: "",
+        note: "   ",
+        actorID: env.ctx.userID
+    )
+    #expect(cleared.transaction.merchant == nil)
+    #expect(cleared.transaction.note == nil)
+
+    let itemToPreserve = try env.inboxRepo.enqueue(
+        ledgerID: env.ctx.ledgerID,
+        draft: ParsedAutomationDraft(
+            source: .shortcut,
+            kind: .expense,
+            amountMinor: 3_000,
+            occurredAtMs: nowMs + 1_000,
+            merchant: "保留商户",
+            note: "保留备注",
+            confidence: 90,
+            rawText: "preserve test"
+        ),
+        matchedAccountID: env.creditCard.id
+    )
+    let preserved = try env.inboxRepo.confirmItem(
+        id: itemToPreserve.id,
+        accountID: env.creditCard.id,
+        categoryID: nil,
+        merchant: nil,
+        note: nil,
+        actorID: env.ctx.userID
+    )
+    #expect(preserved.transaction.merchant == "保留商户")
+    #expect(preserved.transaction.note == "保留备注")
+}
+

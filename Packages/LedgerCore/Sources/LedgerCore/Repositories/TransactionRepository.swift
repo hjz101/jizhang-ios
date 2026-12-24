@@ -799,7 +799,7 @@ public struct TransactionRepository: Sendable {
                     .fetchCount(db)
                 let existingSplits = try TransactionSplit
                     .filter(Column("transaction_id") == tx.id.uuidString && Column("deleted_at") == nil)
-                    .order(Column("created_at").asc, Column("id").asc)
+                    .order(Column("created_at").asc, Column.rowID.asc)
                     .fetchAll(db)
                 let isReferenced = activeRefundCount > 0 || activeLinkCount > 0 || tx.writtenOffMinor > 0 || tx.reimbursedMinor > 0
 
@@ -1267,7 +1267,7 @@ public struct TransactionRepository: Sendable {
             WHERE ledger_id = :ledgerID
               AND deleted_at IS NULL
               AND transaction_id IN (\(parentIDsSQL))
-            ORDER BY created_at ASC, id ASC
+            ORDER BY created_at ASC, rowid ASC
             """,
             arguments: filterArgs
         )
@@ -1302,7 +1302,7 @@ public struct TransactionRepository: Sendable {
                   expense_transaction_id IN (\(parentIDsSQL))
                   OR settlement_transaction_id IN (\(parentIDsSQL))
               )
-            ORDER BY created_at ASC, id ASC
+            ORDER BY created_at ASC, rowid ASC
             """,
             arguments: filterArgs
         )

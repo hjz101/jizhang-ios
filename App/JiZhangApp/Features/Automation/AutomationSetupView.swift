@@ -451,7 +451,7 @@ struct AutomationSetupView: View {
         let accent = environment.themeAccent.accentColor(for: colorScheme)
         let hardwareAvailable = FoundationModelsParser.isHardwareAvailable
         let isURLWarningVisible = !baseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !Self.isAllowedEndpointString(baseURLDraft)
+            && !BYOKLLMParser.isAllowedEndpointString(baseURLDraft)
 
         return VStack(alignment: .leading, spacing: 10) {
             GlassSectionHeader(title: "Tier 2 智能解析设置", trailing: "默认纯本地规则")
@@ -719,10 +719,16 @@ struct AutomationSetupView: View {
                 .map(\.account)
                 .filter { $0.type != .receivable }
 
+            let expectedDirection: CategoryDirection? = switch draft.kind {
+            case .expense, .refund: .expense
+            case .income: .income
+            default: nil
+            }
             let ruleMatch = try environment.merchantRuleRepository.match(
                 ledgerID: targetLedgerID,
                 merchant: draft.merchant ?? "",
-                itemDescription: draft.note ?? ""
+                itemDescription: draft.note ?? "",
+                direction: expectedDirection
             )
 
             let matchedAccountID = Self.matchAccountID(
@@ -761,7 +767,7 @@ struct AutomationSetupView: View {
         let resolvedURL = trimmedURL.isEmpty ? BYOKConfiguration.defaultBaseURL : trimmedURL
         let resolvedModel = trimmedModel.isEmpty ? BYOKConfiguration.defaultModel : trimmedModel
 
-        guard Self.isAllowedEndpointString(resolvedURL) else {
+        guard BYOKLLMParser.isAllowedEndpointString(resolvedURL) else {
             aiErrorMessage = "Base URL 格式不合法，须为 HTTPS 或本机/局域网私有 HTTP 地址。"
             aiStatusMessage = nil
             return
@@ -852,56 +858,6 @@ struct AutomationSetupView: View {
         guard let direction else { return nil }
         let categories = try ledgerRepository.listCategories(ledgerID: ledgerID, direction: direction)
         return categories.contains(where: { $0.id == candidateID }) ? candidateID : nil
-    }
-
-    private static func isAllowedEndpointString(_ raw: String) -> Bool {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
-              url.user == nil,
-              url.password == nil,
-              let scheme = url.scheme?.lowercased(),
-              let host = url.host?.lowercased(),
-              !host.isEmpty else {
-            return false
-        }
-        if scheme == "https" {
-            return true
-        }
-        if scheme == "http" {
-            return isLoopbackOrPrivateLANHost(host)
-        }
-        return false
-    }
-
-    private static func isLoopbackOrPrivateLANHost(_ host: String) -> Bool {
-        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" {
-            return true
-        }
-        if host.hasSuffix(".local") {
-            return host.count > ".local".count && !host.hasPrefix(".")
-        }
-        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard octets.count == 4 else { return false }
-        var values: [Int] = []
-        values.reserveCapacity(4)
-        for octet in octets {
-            guard !octet.isEmpty,
-                  octet.count == 1 || !octet.hasPrefix("0"),
-                  octet.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  let value = Int(octet),
-                  (0...255).contains(value) else {
-                return false
-            }
-            values.append(value)
-        }
-        if values[0] == 10 { return true }
-        if values[0] == 192 && values[1] == 168 { return true }
-        if values[0] == 172 && (16...31).contains(values[1]) { return true }
-        return false
     }
 
     private static func kindLabel(_ kind: TransactionKind) -> String {

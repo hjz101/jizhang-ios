@@ -115,27 +115,40 @@ public struct BYOKLLMParser: Sendable {
         }
     }
 
-    static func buildCompletionsURL(from baseURL: String) -> URL? {
-        var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
+    public static func buildCompletionsURL(from baseURL: String) -> URL? {
+        let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var components = URLComponents(string: trimmed),
+              components.fragment == nil,
+              components.user == nil,
+              components.password == nil,
+              let host = components.host,
+              !host.isEmpty else {
+            return nil
         }
-        guard !trimmed.isEmpty else { return nil }
-        if !trimmed.hasSuffix("/chat/completions") {
-            trimmed += "/chat/completions"
+        var path = components.path
+        while path.hasSuffix("/") {
+            path.removeLast()
         }
-        guard let url = URL(string: trimmed),
+        if !path.hasSuffix("/chat/completions") {
+            path += "/chat/completions"
+        }
+        components.path = path
+        guard let url = components.url,
               url.user == nil,
               url.password == nil,
-              let host = url.host,
-              !host.isEmpty else {
+              let resolvedHost = url.host,
+              !resolvedHost.isEmpty else {
             return nil
         }
         return url
     }
 
-    static func isAllowedEndpointURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(),
+    public static func isAllowedEndpointURL(_ url: URL) -> Bool {
+        guard url.user == nil,
+              url.password == nil,
+              url.fragment == nil,
+              let scheme = url.scheme?.lowercased(),
               let host = url.host?.lowercased(),
               !host.isEmpty else {
             return false
@@ -148,6 +161,13 @@ public struct BYOKLLMParser: Sendable {
         default:
             return false
         }
+    }
+
+    public static func isAllowedEndpointString(_ raw: String) -> Bool {
+        guard let url = buildCompletionsURL(from: raw) else {
+            return false
+        }
+        return isAllowedEndpointURL(url)
     }
 
     private static func isLoopbackHost(_ rawHost: String) -> Bool {
