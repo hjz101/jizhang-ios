@@ -99,7 +99,7 @@ struct InsightsTabView: View {
                     ledgerID: activeLedger?.id ?? environment.activeLedgerID,
                     yearMonth: selectedYearMonth,
                     currencyCode: currencyCode,
-                    currentLimitMinor: budgetPace?.limitMinor
+                    existingBudget: budgetPace?.budget
                 ) {
                     loadData()
                 }
@@ -684,25 +684,26 @@ private struct BudgetEditorSheet: View {
     let ledgerID: UUID
     let yearMonth: String
     let currencyCode: String
-    let currentLimitMinor: Int64?
+    let existingBudget: Budget?
     let onSaved: () -> Void
 
     @State private var limitText: String
+    @State private var isConfirmingDelete = false
     @State private var errorMessage: String?
 
     init(
         ledgerID: UUID,
         yearMonth: String,
         currencyCode: String,
-        currentLimitMinor: Int64?,
+        existingBudget: Budget?,
         onSaved: @escaping () -> Void
     ) {
         self.ledgerID = ledgerID
         self.yearMonth = yearMonth
         self.currencyCode = currencyCode
-        self.currentLimitMinor = currentLimitMinor
+        self.existingBudget = existingBudget
         self.onSaved = onSaved
-        _limitText = State(initialValue: currentLimitMinor.map { plainMinorString($0) } ?? "")
+        _limitText = State(initialValue: existingBudget.map { plainMinorString($0.limitMinor) } ?? "")
     }
 
     var body: some View {
@@ -724,6 +725,17 @@ private struct BudgetEditorSheet: View {
                     Text("设置后将从 \(yearMonth) 起作为月度总预算基准，后续月份未单独覆盖时将自动沿用。")
                 }
 
+                if existingBudget != nil {
+                    Section {
+                        Button(role: .destructive) {
+                            isConfirmingDelete = true
+                        } label: {
+                            Text("清除本月预算")
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
@@ -743,6 +755,31 @@ private struct BudgetEditorSheet: View {
                         .fontWeight(.semibold)
                 }
             }
+            .alert("确认清除预算", isPresented: $isConfirmingDelete) {
+                Button("取消", role: .cancel) {}
+                Button("清除", role: .destructive) {
+                    deleteExistingBudget()
+                }
+            } message: {
+                if let existingBudget {
+                    Text("将删除 \(existingBudget.yearMonth) 设置的月度总预算（\(Money.format(existingBudget.limitMinor, currencyCode: currencyCode))）。")
+                }
+            }
+        }
+    }
+
+    private func deleteExistingBudget() {
+        guard let existingBudget else { return }
+        do {
+            try environment.budgetRepository.deleteBudget(
+                id: existingBudget.id,
+                actorID: environment.localUserID
+            )
+            environment.notifyMutation()
+            onSaved()
+            dismiss()
+        } catch {
+            errorMessage = friendlyAppError(error)
         }
     }
 

@@ -110,11 +110,12 @@ struct RootTabView: View {
         TabView {
             Tab("明细", systemImage: "list.bullet.rectangle.portrait") {
                 ZStack(alignment: .bottomTrailing) {
-                    LedgerTabView { mode, refundParent, reimbursementExpenseID in
+                    LedgerTabView { mode, refundParent, reimbursementExpenseID, editingDetail in
                         quickEntryContext = QuickEntryLaunchContext(
                             mode: mode,
                             refundParent: refundParent,
-                            reimbursementExpenseID: reimbursementExpenseID
+                            reimbursementExpenseID: reimbursementExpenseID,
+                            editingDetail: editingDetail
                         )
                     }
 
@@ -161,7 +162,8 @@ struct RootTabView: View {
             QuickEntrySheet(
                 initialMode: context.mode,
                 initialRefundParent: context.refundParent,
-                initialReimbursementExpenseID: context.reimbursementExpenseID
+                initialReimbursementExpenseID: context.reimbursementExpenseID,
+                editingDetail: context.editingDetail
             )
         }
         .onAppear {
@@ -178,14 +180,17 @@ private struct QuickEntryLaunchContext: Identifiable {
     let mode: EntryMode
     let refundParent: TransactionDetail?
     let reimbursementExpenseID: UUID?
+    let editingDetail: TransactionDetail?
 
     init(
         mode: EntryMode,
         refundParent: TransactionDetail? = nil,
-        reimbursementExpenseID: UUID? = nil
+        reimbursementExpenseID: UUID? = nil,
+        editingDetail: TransactionDetail? = nil
     ) {
         self.mode = mode
         self.refundParent = refundParent
         self.reimbursementExpenseID = reimbursementExpenseID
+        self.editingDetail = editingDetail
     }
 }

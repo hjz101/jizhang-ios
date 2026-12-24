@@ -87,46 +87,86 @@ struct SettingsTabView: View {
             : environment.themeAccent.accentColor(for: colorScheme)
 
         return VStack(alignment: .leading, spacing: 8) {
-            GlassSectionHeader(title: "当前账本")
+            GlassSectionHeader(title: "账本与分类")
 
-            Button {
-                showLedgerSwitcher = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: activeLedger?.icon ?? "book.closed.fill")
-                        .font(.title3)
-                        .foregroundStyle(tint)
-                        .frame(width: 40, height: 40)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(tint.opacity(0.16))
-                        )
+            VStack(spacing: 0) {
+                Button {
+                    showLedgerSwitcher = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: activeLedger?.icon ?? "book.closed.fill")
+                            .font(.title3)
+                            .foregroundStyle(tint)
+                            .frame(width: 40, height: 40)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(tint.opacity(0.16))
+                            )
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(activeLedger?.name ?? "个人账本")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text(
-                            activeLedger?.kind == .sharedReserved
-                                ? "情侣共享同步接口已就绪（本地占位）"
-                                : "个人账本 · \(activeLedger?.currencyCode ?? "CNY")"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(activeLedger?.name ?? "个人账本")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text(
+                                activeLedger?.kind == .sharedReserved
+                                    ? "情侣共享同步接口已就绪（本地占位）"
+                                    : "个人账本 · \(activeLedger?.currencyCode ?? "CNY")"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Text("切换")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(environment.themeAccent.accentColor(for: colorScheme))
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
-
-                    Spacer()
-
-                    Text("切换")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(environment.themeAccent.accentColor(for: colorScheme))
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                    .padding(14)
+                    .contentShape(Rectangle())
                 }
-                .cardContainerStyle(padding: 14, cornerRadius: 22)
+                .buttonStyle(.plain)
+
+                Divider().padding(.leading, 66).opacity(0.55)
+
+                NavigationLink {
+                    CategoryManagementView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "square.grid.2x2.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(environment.themeAccent.accentColor(for: colorScheme))
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(environment.themeAccent.accentColor(for: colorScheme).opacity(0.14))
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("分类管理")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("自定义一二级收支分类")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
         }
     }
 

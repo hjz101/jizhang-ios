@@ -9,6 +9,8 @@ struct TransactionDetailSheet: View {
     let detail: TransactionDetail
     let categoriesByID: [UUID: LedgerCore.Category]
     let accountsByID: [UUID: Account]
+    let onRequestEdit: (TransactionDetail) -> Void
+    let onRequestEditSalary: (UUID) -> Void
     let onRequestRefund: (TransactionDetail) -> Void
     let onRequestReimbursement: (UUID) -> Void
     let onMutated: () -> Void
@@ -248,6 +250,33 @@ struct TransactionDetailSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             GlassSectionHeader(title: "操作")
             VStack(spacing: 0) {
+                if tx.kind == .salaryCredit {
+                    if let recordID = tx.salaryRecordID {
+                        actionRow(title: "编辑工资条", systemImage: "pencil", tint: environment.themeAccent.accentColor(for: colorScheme)) {
+                            onRequestEditSalary(recordID)
+                        }
+                        Divider().padding(.leading, 14)
+                    }
+                } else if tx.kind == .reimbursementSettlement {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Text("报销核销单不支持直接修改金额，如需调整请删除后重新核销")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    Divider().padding(.leading, 14)
+                } else {
+                    actionRow(title: "编辑记录", systemImage: "pencil", tint: environment.themeAccent.accentColor(for: colorScheme)) {
+                        onRequestEdit(detail)
+                    }
+                    Divider().padding(.leading, 14)
+                }
+
                 if tx.kind == .expense {
                     actionRow(title: "发起退款", systemImage: "arrow.uturn.backward", tint: environment.themeAccent.accentColor(for: colorScheme)) {
                         onRequestRefund(detail)

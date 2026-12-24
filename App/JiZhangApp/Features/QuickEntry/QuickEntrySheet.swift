@@ -31,6 +31,7 @@ struct QuickEntrySheet: View {
     let initialMode: EntryMode
     let initialRefundParent: TransactionDetail?
     let initialReimbursementExpenseID: UUID?
+    let editingDetail: TransactionDetail?
     let onSaved: (() -> Void)?
 
     @State private var mode: EntryMode
@@ -102,18 +103,91 @@ struct QuickEntrySheet: View {
         initialMode: EntryMode = .expense,
         initialRefundParent: TransactionDetail? = nil,
         initialReimbursementExpenseID: UUID? = nil,
+        editingDetail: TransactionDetail? = nil,
         onSaved: (() -> Void)? = nil
     ) {
         self.initialMode = initialMode
         self.initialRefundParent = initialRefundParent
         self.initialReimbursementExpenseID = initialReimbursementExpenseID
+        self.editingDetail = editingDetail
         self.onSaved = onSaved
-        _mode = State(initialValue: initialMode)
-        if let initialRefundParent {
-            _selectedRefundParentID = State(initialValue: initialRefundParent.id)
+
+        if let editingDetail {
+            let tx = editingDetail.transaction
+            let mappedMode: EntryMode = switch tx.kind {
+            case .expense: .expense
+            case .income: .income
+            case .transfer: .transfer
+            case .refund: .refund
+            case .reimbursementSettlement: .reimbursement
+            case .salaryCredit: .salary
+            case .balanceAdjustment: .expense
+            }
+            _mode = State(initialValue: mappedMode)
+            _expression = State(initialValue: Self.plainAmount(from: tx.amountMinor))
+            _occurredAt = State(initialValue: Date(timeIntervalSince1970: TimeInterval(tx.occurredAt) / 1000))
+            _note = State(initialValue: tx.note ?? "")
+            _merchant = State(initialValue: tx.merchant ?? "")
+            _selectedAccountID = State(initialValue: tx.accountID)
+            _toAccountID = State(initialValue: tx.counterpartyAccountID)
+            _selectedCategoryID = State(initialValue: tx.categoryID)
+            if tx.kind == .expense {
+                _showExtraDetails = State(initialValue: true)
+                if !editingDetail.splits.isEmpty {
+                    _splitDrafts = State(
+                        initialValue: editingDetail.splits.map { split in
+                            SplitDraft(
+                                id: split.id,
+                                categoryID: split.categoryID,
+                                amountText: Self.plainAmount(from: split.amountMinor),
+                                reimbursableText: split.reimbursableMinor > 0 ? Self.plainAmount(from: split.reimbursableMinor) : "",
+                                note: split.note ?? ""
+                            )
+                        }
+                    )
+                } else if tx.reimbursableMinor > 0 {
+                    _reimbursableText = State(initialValue: Self.plainAmount(from: tx.reimbursableMinor))
+                }
+            }
+            if tx.kind == .transfer && tx.feeMinor > 0 {
+                _transferFeeText = State(initialValue: Self.plainAmount(from: tx.feeMinor))
+            }
+            if tx.kind == .refund {
+                _selectedRefundParentID = State(initialValue: tx.parentTransactionID)
+                _selectedRefundSplitID = State(initialValue: tx.parentSplitID)
+            }
+        } else {
+            _mode = State(initialValue: initialMode)
+            if let initialRefundParent {
+                _selectedRefundParentID = State(initialValue: initialRefundParent.id)
+            }
+            if let initialReimbursementExpenseID {
+                _selectedReimbursementIDs = State(initialValue: [initialReimbursementExpenseID])
+            }
         }
-        if let initialReimbursementExpenseID {
-            _selectedReimbursementIDs = State(initialValue: [initialReimbursementExpenseID])
+    }
+
+    private var isEditing: Bool { editingDetail != nil }
+
+    private var editingTransaction: LedgerCore.Transaction? { editingDetail?.transaction }
+
+    private var isEditingBalanceAdjustment: Bool { editingTransaction?.kind == .balanceAdjustment }
+
+    private var isReferencedExpense: Bool {
+        guard let detail = editingDetail, detail.transaction.kind == .expense else { return false }
+        return !detail.refunds.isEmpty || !detail.reimbursementLinks.isEmpty || detail.transaction.writtenOffMinor > 0
+    }
+
+    private var sheetTitle: String {
+        guard let tx = editingTransaction else { return "记一笔" }
+        return switch tx.kind {
+        case .expense: "编辑支出"
+        case .income: "编辑收入"
+        case .transfer: "编辑转账"
+        case .refund: "编辑退款"
+        case .balanceAdjustment: "编辑余额校准"
+        case .reimbursementSettlement: "编辑报销核销"
+        case .salaryCredit: "编辑工资单"
         }
     }
 
@@ -122,7 +196,14 @@ struct QuickEntrySheet: View {
     }
 
     private var regularAccounts: [Account] {
-        accounts.filter { !$0.isArchived && $0.type != .receivable }
+        accounts.filter { account in
+            guard account.type != .receivable else { return false }
+            if !account.isArchived { return true }
+            if let tx = editingTransaction {
+                return account.id == tx.accountID || account.id == tx.counterpartyAccountID
+            }
+            return false
+        }
     }
 
     private var orderedExpenseCategories: [LedgerCore.Category] {
@@ -147,10 +228,12 @@ struct QuickEntrySheet: View {
                 LiquidGlassBackground()
 
                 VStack(spacing: 0) {
-                    modePicker
-                        .padding(.horizontal, 14)
-                        .padding(.top, 8)
-                        .padding(.bottom, 10)
+                    if !isEditing {
+                        modePicker
+                            .padding(.horizontal, 14)
+                            .padding(.top, 8)
+                            .padding(.bottom, 10)
+                    }
 
                     ScrollView {
                         VStack(spacing: 12) {
@@ -163,23 +246,27 @@ struct QuickEntrySheet: View {
                                     .liquidGlassTintedCard(tint: income, padding: 12, cornerRadius: 16)
                             }
 
-                            if regularAccounts.isEmpty {
+                            if regularAccounts.isEmpty && !isEditing {
                                 quickCreateAccountCard
                             }
 
-                            switch mode {
-                            case .expense:
-                                expenseForm
-                            case .income:
-                                incomeForm
-                            case .transfer:
-                                transferForm
-                            case .refund:
-                                refundForm
-                            case .reimbursement:
-                                reimbursementForm
-                            case .salary:
-                                salaryForm
+                            if isEditingBalanceAdjustment {
+                                balanceAdjustmentEditForm
+                            } else {
+                                switch mode {
+                                case .expense:
+                                    expenseForm
+                                case .income:
+                                    incomeForm
+                                case .transfer:
+                                    transferForm
+                                case .refund:
+                                    refundForm
+                                case .reimbursement:
+                                    reimbursementForm
+                                case .salary:
+                                    salaryForm
+                                }
                             }
 
                             if let errorMessage {
@@ -191,6 +278,7 @@ struct QuickEntrySheet: View {
                             }
                         }
                         .padding(.horizontal, 16)
+                        .padding(.top, isEditing ? 10 : 0)
                         .padding(.bottom, 16)
                     }
 
@@ -200,8 +288,8 @@ struct QuickEntrySheet: View {
                                 expression: $expression,
                                 currencyCode: currencyCode,
                                 requirePositive: true,
-                                primaryActionTitle: mode == .refund ? "确认退款" : "完成",
-                                showSaveAnother: mode == .expense || mode == .income || mode == .transfer,
+                                primaryActionTitle: isEditing ? "保存修改" : (mode == .refund ? "确认退款" : "完成"),
+                                showSaveAnother: !isEditing && (mode == .expense || mode == .income || mode == .transfer),
                                 isActionEnabled: !isSaving && !regularAccounts.isEmpty,
                                 onSaveAnother: { submit(dismissAfter: false) },
                                 onPrimaryAction: { submit(dismissAfter: true) }
@@ -214,7 +302,7 @@ struct QuickEntrySheet: View {
                     }
                 }
             }
-            .navigationTitle("记一笔")
+            .navigationTitle(sheetTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -291,9 +379,12 @@ struct QuickEntrySheet: View {
     }
 
     private var usesKeypad: Bool {
+        if isEditingBalanceAdjustment || isReferencedExpense {
+            return false
+        }
         switch mode {
-        case .expense, .income, .transfer, .refund: true
-        case .reimbursement, .salary: false
+        case .expense, .income, .transfer, .refund: return true
+        case .reimbursement, .salary: return false
         }
     }
 
@@ -368,10 +459,43 @@ struct QuickEntrySheet: View {
 
     private var expenseForm: some View {
         VStack(spacing: 12) {
-            categoryGrid(orderedExpenseCategories, isExpense: true)
+            if isReferencedExpense, let tx = editingTransaction {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("此账单已有关联退款或报销，仅支持修改日期、分类（非拆单）、商户与备注", systemImage: "lock.shield")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.orange)
+                    HStack {
+                        Text("锁定金额")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(Money.format(tx.amountMinor, currencyCode: tx.currencyCode))
+                            .font(.headline.weight(.bold))
+                            .monospacedDigit()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .liquidGlassTintedCard(tint: .orange, padding: 12, cornerRadius: 18)
+            }
+
+            if !(isReferencedExpense && editingTransaction?.isSplit == true) {
+                categoryGrid(orderedExpenseCategories, isExpense: true)
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.split.2x1")
+                        .foregroundStyle(.secondary)
+                    Text("拆单账单已关联退款或报销，不支持修改拆单明细与分类")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .cardContainerStyle(padding: 12, cornerRadius: 18)
+            }
 
             VStack(spacing: 0) {
                 accountPickerRow(title: "付款账户", selection: $selectedAccountID)
+                    .disabled(isReferencedExpense)
+                    .opacity(isReferencedExpense ? 0.6 : 1)
                 Divider().padding(.leading, 14)
 
                 Button {
@@ -392,6 +516,8 @@ struct QuickEntrySheet: View {
                     .frame(minHeight: 46)
                 }
                 .buttonStyle(.plain)
+                .disabled(isReferencedExpense)
+                .opacity(isReferencedExpense ? 0.6 : 1)
 
                 if splitDrafts.isEmpty {
                     Divider().padding(.leading, 14)
@@ -404,10 +530,12 @@ struct QuickEntrySheet: View {
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                             .focused($focusedField, equals: .reimbursable)
+                            .disabled(isReferencedExpense)
                             .frame(width: 110)
                     }
                     .padding(.horizontal, 14)
                     .frame(minHeight: 46)
+                    .opacity(isReferencedExpense ? 0.6 : 1)
                 }
 
                 Divider().padding(.leading, 14)
@@ -426,6 +554,42 @@ struct QuickEntrySheet: View {
         }
     }
 
+    // MARK: - Balance Adjustment Edit Form
+
+    private var balanceAdjustmentEditForm: some View {
+        let tx = editingTransaction
+        let subtypeLabel = tx?.adjustmentSubtype == .valuationChange ? "估值变动" : "余额校准"
+        let accountName = regularAccounts.first(where: { $0.id == tx?.accountID })?.name ?? "账户"
+        let deltaMinor = tx?.signedDeltaMinor ?? 0
+        let deltaColor = deltaMinor >= 0
+            ? environment.themeAccent.incomeColor(for: colorScheme)
+            : environment.themeAccent.expenseColor(for: colorScheme)
+
+        return VStack(spacing: 12) {
+            VStack(spacing: 6) {
+                Text("\(subtypeLabel)（差额只读）")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(Money.format(deltaMinor, currencyCode: tx?.currencyCode ?? currencyCode, showSign: true))
+                    .font(.system(.largeTitle, design: .rounded).weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(deltaColor)
+                Text("账户：\(accountName)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .cardContainerStyle(padding: 18, cornerRadius: 22)
+
+            VStack(spacing: 0) {
+                dateRow
+                Divider().padding(.leading, 14)
+                textInputRow(label: "备注", icon: "note.text", placeholder: "可选", text: $note)
+            }
+            .cardContainerStyle(padding: 0)
+        }
+    }
+
     // MARK: - Income Form
 
     private var incomeForm: some View {
@@ -436,6 +600,10 @@ struct QuickEntrySheet: View {
                 accountPickerRow(title: "入账账户", selection: $selectedAccountID)
                 Divider().padding(.leading, 14)
                 dateRow
+                if isEditing {
+                    Divider().padding(.leading, 14)
+                    textInputRow(label: "商户", icon: "storefront", placeholder: "可选", text: $merchant, focus: .merchant)
+                }
                 Divider().padding(.leading, 14)
                 textInputRow(label: "备注", icon: "note.text", placeholder: "可选", text: $note)
             }
@@ -476,7 +644,7 @@ struct QuickEntrySheet: View {
 
     private var refundForm: some View {
         VStack(spacing: 12) {
-            if recentExpenses.isEmpty && initialRefundParent == nil {
+            if !isEditing && recentExpenses.isEmpty && initialRefundParent == nil {
                 ContentUnavailableView(
                     "暂无可退款支出",
                     systemImage: "arrow.uturn.backward.circle",
@@ -485,75 +653,109 @@ struct QuickEntrySheet: View {
                 .cardContainerStyle()
             } else {
                 VStack(spacing: 0) {
-                    HStack {
-                        Label("关联支出", systemImage: "link")
-                        Spacer()
-                        Picker("关联支出", selection: $selectedRefundParentID) {
-                            ForEach(refundParentCandidates) { detail in
-                                Text(refundParentLabel(detail)).tag(UUID?.some(detail.id))
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 46)
-
-                    if let parent = selectedRefundParent {
-                        if !parent.splits.isEmpty {
-                            Divider().padding(.leading, 14)
-                            HStack {
-                                Label("关联拆单行", systemImage: "square.split.2x1")
-                                Spacer()
-                                Picker("拆单行", selection: $selectedRefundSplitID) {
-                                    Text("整笔支出").tag(UUID?.none)
-                                    ForEach(parent.splits) { split in
-                                        let catName = expenseCategories.first(where: { $0.id == split.categoryID })?.name ?? "分类"
-                                        Text("\(catName) \(Money.format(split.amountMinor, currencyCode: currencyCode))")
-                                            .tag(UUID?.some(split.id))
-                                    }
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.menu)
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 46)
-                        }
-
-                        Divider().padding(.leading, 14)
+                    if isEditing, let tx = editingTransaction {
                         HStack {
-                            Text("原支出 \(Money.format(parent.transaction.amountMinor, currencyCode: currencyCode))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            Label("关联支出", systemImage: "link")
                             Spacer()
-                            Text("已退 \(Money.format(parent.totalRefundedMinor, currencyCode: currencyCode)) · 净付 \(Money.format(parent.netPaidMinor, currencyCode: currencyCode))")
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                            if let parent = recentExpenses.first(where: { $0.id == tx.parentTransactionID }) {
+                                Text(refundParentLabel(parent))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("已关联原支出")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        .frame(minHeight: 46)
 
-                        if parent.pendingReimbursableMinor > 0 {
+                        if tx.refundReimbursableOffsetMinor > 0 {
                             Divider().padding(.leading, 14)
                             HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("抵扣待报销金额")
-                                        .font(.subheadline)
-                                    Text("当前待报销 \(Money.format(parent.pendingReimbursableMinor, currencyCode: currencyCode))")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
+                                Text("已抵扣待报销")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 Spacer()
-                                TextField("默认自动抵扣", text: $refundReimbursableOffsetText)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
+                                Text("\(Money.format(tx.refundReimbursableOffsetMinor, currencyCode: tx.currencyCode))（新金额不可低于此值）")
+                                    .font(.caption)
                                     .monospacedDigit()
-                                    .focused($focusedField, equals: .refundOffset)
-                                    .frame(width: 110)
+                                    .foregroundStyle(.orange)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
+                        }
+                    } else {
+                        HStack {
+                            Label("关联支出", systemImage: "link")
+                            Spacer()
+                            Picker("关联支出", selection: $selectedRefundParentID) {
+                                ForEach(refundParentCandidates) { detail in
+                                    Text(refundParentLabel(detail)).tag(UUID?.some(detail.id))
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 46)
+
+                        if let parent = selectedRefundParent {
+                            if !parent.splits.isEmpty {
+                                Divider().padding(.leading, 14)
+                                HStack {
+                                    Label("关联拆单行", systemImage: "square.split.2x1")
+                                    Spacer()
+                                    Picker("拆单行", selection: $selectedRefundSplitID) {
+                                        Text("整笔支出").tag(UUID?.none)
+                                        ForEach(parent.splits) { split in
+                                            let catName = expenseCategories.first(where: { $0.id == split.categoryID })?.name ?? "分类"
+                                            Text("\(catName) \(Money.format(split.amountMinor, currencyCode: currencyCode))")
+                                                .tag(UUID?.some(split.id))
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.menu)
+                                }
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 46)
+                            }
+
+                            Divider().padding(.leading, 14)
+                            HStack {
+                                Text("原支出 \(Money.format(parent.transaction.amountMinor, currencyCode: currencyCode))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("已退 \(Money.format(parent.totalRefundedMinor, currencyCode: currencyCode)) · 净付 \(Money.format(parent.netPaidMinor, currencyCode: currencyCode))")
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+
+                            if parent.pendingReimbursableMinor > 0 {
+                                Divider().padding(.leading, 14)
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("抵扣待报销金额")
+                                            .font(.subheadline)
+                                        Text("当前待报销 \(Money.format(parent.pendingReimbursableMinor, currencyCode: currencyCode))")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    TextField("默认自动抵扣", text: $refundReimbursableOffsetText)
+                                        .keyboardType(.decimalPad)
+                                        .multilineTextAlignment(.trailing)
+                                        .monospacedDigit()
+                                        .focused($focusedField, equals: .refundOffset)
+                                        .frame(width: 110)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                            }
                         }
                     }
 
@@ -801,7 +1003,7 @@ struct QuickEntrySheet: View {
             Button {
                 submit(dismissAfter: true)
             } label: {
-                Text(mode == .reimbursement ? "确认核销" : "确认发薪入账")
+                Text(isEditing ? "保存修改" : (mode == .reimbursement ? "确认核销" : "确认发薪入账"))
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(isEnabled ? Color.white : Color.secondary)
                     .frame(maxWidth: .infinity)
@@ -824,13 +1026,16 @@ struct QuickEntrySheet: View {
     }
 
     private var canSubmitNonKeypad: Bool {
+        if isEditingBalanceAdjustment || isReferencedExpense {
+            return true
+        }
         switch mode {
         case .reimbursement:
-            !pendingReimbursements.isEmpty && !selectedReimbursementIDs.isEmpty && reimbursementTargetAccountID != nil
+            return !pendingReimbursements.isEmpty && !selectedReimbursementIDs.isEmpty && reimbursementTargetAccountID != nil
         case .salary:
-            activeLedger?.kind == .personal && salaryAccountID != nil
+            return activeLedger?.kind == .personal && salaryAccountID != nil
         default:
-            false
+            return false
         }
     }
 
@@ -977,7 +1182,11 @@ struct QuickEntrySheet: View {
 
             expenseCategories = try environment.ledgerRepository.listCategories(ledgerID: ledgerID, direction: .expense)
             incomeCategories = try environment.ledgerRepository.listCategories(ledgerID: ledgerID, direction: .income)
-            accounts = try environment.accountRepository.listAccountBalances(ledgerID: ledgerID).map(\.account)
+            accounts = try environment.accountRepository.listAccountBalances(
+                ledgerID: ledgerID,
+                asOfMs: nil,
+                includeArchived: isEditing
+            ).map(\.account)
 
             recentExpenses = try environment.transactionRepository.fetchRecentExpenses(
                 ledgerID: ledgerID,
@@ -1073,6 +1282,9 @@ struct QuickEntrySheet: View {
     }
 
     private func syncCategoryForMode(_ targetMode: EntryMode) {
+        if isEditing && editingTransaction?.isSplit == true {
+            return
+        }
         switch targetMode {
         case .expense:
             if selectedCategoryID == nil || !expenseCategories.contains(where: { $0.id == selectedCategoryID }) {
@@ -1118,6 +1330,11 @@ struct QuickEntrySheet: View {
         isSaving = true
         defer { isSaving = false }
 
+        if let editingDetail {
+            saveEditedTransaction(editingDetail)
+            return
+        }
+
         switch mode {
         case .expense:
             saveExpense(dismissAfter: dismissAfter)
@@ -1138,6 +1355,207 @@ struct QuickEntrySheet: View {
         }
     }
 
+    private func saveEditedTransaction(_ detail: TransactionDetail) {
+        let tx = detail.transaction
+        let occurredMs = Self.timestampMs(occurredAt)
+
+        do {
+            switch tx.kind {
+            case .balanceAdjustment:
+                _ = try environment.transactionRepository.updateTransaction(
+                    UpdateTransactionInput(
+                        transactionID: tx.id,
+                        amountMinor: tx.amountMinor,
+                        occurredAtMs: occurredMs,
+                        accountID: tx.accountID,
+                        note: note.nonEmpty,
+                        actorID: environment.localUserID
+                    )
+                )
+
+            case .expense:
+                if isReferencedExpense {
+                    let preservedSplits = detail.splits.map {
+                        SplitInput(
+                            categoryID: $0.categoryID,
+                            amountMinor: $0.amountMinor,
+                            reimbursableMinor: $0.reimbursableMinor,
+                            note: $0.note
+                        )
+                    }
+                    _ = try environment.transactionRepository.updateTransaction(
+                        UpdateTransactionInput(
+                            transactionID: tx.id,
+                            amountMinor: tx.amountMinor,
+                            occurredAtMs: occurredMs,
+                            accountID: tx.accountID,
+                            categoryID: tx.isSplit ? tx.categoryID : selectedCategoryID,
+                            merchant: merchant.nonEmpty,
+                            note: note.nonEmpty,
+                            reimbursableMinor: preservedSplits.isEmpty ? tx.reimbursableMinor : 0,
+                            splits: preservedSplits,
+                            actorID: environment.localUserID
+                        )
+                    )
+                } else {
+                    guard let accountID = selectedAccountID else {
+                        errorMessage = "请选择付款账户"
+                        return
+                    }
+                    guard case .success(let amountMinor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true) else {
+                        errorMessage = "请输入大于 0 的有效金额"
+                        return
+                    }
+                    guard let resolved = buildExpensePayload(amountMinor: amountMinor) else { return }
+                    _ = try environment.transactionRepository.updateTransaction(
+                        UpdateTransactionInput(
+                            transactionID: tx.id,
+                            amountMinor: amountMinor,
+                            occurredAtMs: occurredMs,
+                            accountID: accountID,
+                            categoryID: resolved.categoryID,
+                            merchant: merchant.nonEmpty,
+                            note: note.nonEmpty,
+                            reimbursableMinor: resolved.reimbursableMinor,
+                            splits: resolved.splits,
+                            actorID: environment.localUserID
+                        )
+                    )
+                }
+
+            case .income:
+                guard let accountID = selectedAccountID else {
+                    errorMessage = "请选择入账账户"
+                    return
+                }
+                guard case .success(let amountMinor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true) else {
+                    errorMessage = "请输入大于 0 的有效金额"
+                    return
+                }
+                _ = try environment.transactionRepository.updateTransaction(
+                    UpdateTransactionInput(
+                        transactionID: tx.id,
+                        amountMinor: amountMinor,
+                        occurredAtMs: occurredMs,
+                        accountID: accountID,
+                        categoryID: selectedCategoryID,
+                        merchant: merchant.nonEmpty,
+                        note: note.nonEmpty,
+                        actorID: environment.localUserID
+                    )
+                )
+
+            case .transfer:
+                guard let fromID = selectedAccountID, let toID = toAccountID else {
+                    errorMessage = "请选择转出和转入账户"
+                    return
+                }
+                guard fromID != toID else {
+                    errorMessage = "转出与转入账户不能相同"
+                    return
+                }
+                guard case .success(let amountMinor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true) else {
+                    errorMessage = "请输入大于 0 的有效金额"
+                    return
+                }
+                guard let feeMinor = parseStrictOptionalMinor(transferFeeText) else {
+                    errorMessage = "手续费金额格式不正确"
+                    return
+                }
+                _ = try environment.transactionRepository.updateTransaction(
+                    UpdateTransactionInput(
+                        transactionID: tx.id,
+                        amountMinor: amountMinor,
+                        feeMinor: feeMinor,
+                        occurredAtMs: occurredMs,
+                        accountID: fromID,
+                        counterpartyAccountID: toID,
+                        note: note.nonEmpty,
+                        actorID: environment.localUserID
+                    )
+                )
+
+            case .refund:
+                guard let accountID = selectedAccountID else {
+                    errorMessage = "请选择退回账户"
+                    return
+                }
+                guard case .success(let amountMinor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true) else {
+                    errorMessage = "请输入大于 0 的有效金额"
+                    return
+                }
+                guard amountMinor >= tx.refundReimbursableOffsetMinor else {
+                    errorMessage = "退款金额不能低于已抵扣待报销金额 \(Money.format(tx.refundReimbursableOffsetMinor, currencyCode: tx.currencyCode))"
+                    return
+                }
+                _ = try environment.transactionRepository.updateTransaction(
+                    UpdateTransactionInput(
+                        transactionID: tx.id,
+                        amountMinor: amountMinor,
+                        occurredAtMs: occurredMs,
+                        accountID: accountID,
+                        note: note.nonEmpty,
+                        actorID: environment.localUserID
+                    )
+                )
+
+            case .salaryCredit, .reimbursementSettlement:
+                errorMessage = "此类流水不支持在此直接编辑"
+                return
+            }
+
+            finishMutation(dismissAfter: true, banner: "已保存修改")
+        } catch {
+            errorMessage = Self.friendlyError(error)
+        }
+    }
+
+    private func buildExpensePayload(amountMinor: Int64) -> (categoryID: UUID?, reimbursableMinor: Int64, splits: [SplitInput])? {
+        if splitDrafts.isEmpty {
+            guard let parsedReimb = parseStrictOptionalMinor(reimbursableText) else {
+                errorMessage = "待报销金额格式不正确"
+                return nil
+            }
+            return (selectedCategoryID, parsedReimb, [])
+        }
+        var built: [SplitInput] = []
+        var sum: Int64 = 0
+        var reimbSum: Int64 = 0
+        for draft in splitDrafts {
+            guard let catID = draft.categoryID,
+                  let splitAmount = parseStrictOptionalMinor(draft.amountText),
+                  splitAmount > 0 else {
+                errorMessage = "拆单行分类或金额不完整"
+                return nil
+            }
+            guard let splitReimb = parseStrictOptionalMinor(draft.reimbursableText) else {
+                errorMessage = "拆单行待报销金额格式不正确"
+                return nil
+            }
+            built.append(
+                SplitInput(
+                    categoryID: catID,
+                    amountMinor: splitAmount,
+                    reimbursableMinor: splitReimb,
+                    note: draft.note.nonEmpty
+                )
+            )
+            let (nextSum, sumOverflow) = sum.addingReportingOverflow(splitAmount)
+            let (nextReimbSum, reimbOverflow) = reimbSum.addingReportingOverflow(splitReimb)
+            guard !sumOverflow, !reimbOverflow else {
+                errorMessage = "拆单金额合计超出范围"
+                return nil
+            }
+            sum = nextSum
+            reimbSum = nextReimbSum
+        }
+        guard sum == amountMinor else {
+            errorMessage = "拆单合计须等于总金额"
+            return nil
+        }
+        return (built.first?.categoryID, reimbSum, built)
+    }
+
     private func saveExpense(dismissAfter: Bool) {
         guard let ledgerID = activeLedger?.id, let accountID = selectedAccountID else {
             errorMessage = "请先创建并选择付款账户"
@@ -1150,67 +1568,16 @@ struct QuickEntrySheet: View {
 
         do {
             let occurredMs = Self.timestampMs(occurredAt)
-            let splits: [SplitInput]
-            let reimbursableMinor: Int64
-            let categoryID: UUID?
-
-            if splitDrafts.isEmpty {
-                splits = []
-                guard let parsedReimb = parseStrictOptionalMinor(reimbursableText) else {
-                    errorMessage = "待报销金额格式不正确"
-                    return
-                }
-                reimbursableMinor = parsedReimb
-                categoryID = selectedCategoryID
-            } else {
-                var built: [SplitInput] = []
-                var sum: Int64 = 0
-                var reimbSum: Int64 = 0
-                for draft in splitDrafts {
-                    guard let catID = draft.categoryID,
-                          let splitAmount = parseStrictOptionalMinor(draft.amountText),
-                          splitAmount > 0 else {
-                        errorMessage = "拆单行分类或金额不完整"
-                        return
-                    }
-                    guard let splitReimb = parseStrictOptionalMinor(draft.reimbursableText) else {
-                        errorMessage = "拆单行待报销金额格式不正确"
-                        return
-                    }
-                    built.append(
-                        SplitInput(
-                            categoryID: catID,
-                            amountMinor: splitAmount,
-                            reimbursableMinor: splitReimb,
-                            note: draft.note.nonEmpty
-                        )
-                    )
-                    let (nextSum, sumOverflow) = sum.addingReportingOverflow(splitAmount)
-                    let (nextReimbSum, reimbOverflow) = reimbSum.addingReportingOverflow(splitReimb)
-                    guard !sumOverflow, !reimbOverflow else {
-                        errorMessage = "拆单金额合计超出范围"
-                        return
-                    }
-                    sum = nextSum
-                    reimbSum = nextReimbSum
-                }
-                guard sum == amountMinor else {
-                    errorMessage = "拆单合计须等于总金额"
-                    return
-                }
-                splits = built
-                reimbursableMinor = reimbSum
-                categoryID = built.first?.categoryID
-            }
+            guard let resolved = buildExpensePayload(amountMinor: amountMinor) else { return }
 
             _ = try environment.transactionRepository.createExpense(
                 CreateExpenseInput(
                     ledgerID: ledgerID,
                     accountID: accountID,
-                    categoryID: categoryID,
+                    categoryID: resolved.categoryID,
                     amountMinor: amountMinor,
-                    reimbursableMinor: reimbursableMinor,
-                    splits: splits,
+                    reimbursableMinor: resolved.reimbursableMinor,
+                    splits: resolved.splits,
                     occurredAtMs: occurredMs,
                     merchant: merchant.nonEmpty,
                     note: note.nonEmpty,
@@ -1523,13 +1890,19 @@ struct QuickEntrySheet: View {
         if let txError = error as? TransactionValidationError {
             switch txError {
             case .invalidAmount: return "金额无效，请检查后重试"
+            case .invalidSplitConfiguration: return "拆单配置无效，每行金额须大于 0"
             case .splitSumMismatch: return "拆单金额合计与总金额不一致"
             case .splitReimbursableSumMismatch: return "拆单待报销合计不一致"
             case .reimbursableExceedsAmount: return "待报销金额不能大于支出金额"
             case .invalidTransferAccounts: return "转出与转入账户无效或相同"
             case .receivableAccountNotAllowed: return "不能选择系统待报销账户"
             case .reimbursementExceedsPending: return "核销金额超过待报销余额"
+            case .invalidWriteOffTimestamp: return "转个人时间不能早于原支出时间"
+            case .invalidWriteOffAmount: return "转个人金额无效或超过待报销余额"
+            case .overRefundRequiresConfirmation: return "退款总额超过原支出金额"
             case .cannotDeleteReferencedExpense: return "该支出有关联退款或报销记录，请先删除关联记录"
+            case .unsupportedEditKind: return "此类流水不支持在此直接编辑"
+            case .cannotModifyAmountsOnReferencedExpense: return "此账单已有关联退款或报销，不可修改金额、账户、拆单或待报销金额"
             case .invalidReimbursableOffset(_, let maxAllowed):
                 return "抵扣待报销金额不能超过 \(Money.format(maxAllowed))"
             default: return "数据校验未通过（\(txError)）"

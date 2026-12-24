@@ -15,6 +15,8 @@ struct AssetsTabView: View {
     @State private var errorMessage: String?
 
     @State private var showAccountForm = false
+    @State private var editingAccount: Account?
+    @State private var showArchivedAccounts = false
     @State private var showReimbursements = false
     @State private var showSalarySlip = false
     @State private var showSalaryProfile = false
@@ -34,6 +36,10 @@ struct AssetsTabView: View {
 
     private var regularSnapshots: [AccountBalanceSnapshot] {
         accountSnapshots.filter { !$0.account.isArchived && $0.account.type != .receivable }
+    }
+
+    private var archivedSnapshots: [AccountBalanceSnapshot] {
+        accountSnapshots.filter { $0.account.isArchived && $0.account.type != .receivable }
     }
 
     private var accountGroups: [AccountGroup] {
@@ -87,6 +93,10 @@ struct AssetsTabView: View {
                                 accountGroupView(group)
                             }
                         }
+
+                        if !archivedSnapshots.isEmpty {
+                            archivedAccountsSection
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -136,6 +146,15 @@ struct AssetsTabView: View {
                     loadData()
                 }
             }
+            .sheet(item: $editingAccount) { account in
+                AccountFormSheet(
+                    ledgerID: activeLedger?.id ?? environment.activeLedgerID,
+                    currencyCode: currencyCode,
+                    editingAccount: account
+                ) {
+                    loadData()
+                }
+            }
             .sheet(item: $calibratedSnapshot) { snapshot in
                 BalanceCalibrationSheet(snapshot: snapshot) {
                     loadData()
@@ -160,6 +179,9 @@ struct AssetsTabView: View {
                             creditCardHeroTile(snapshot, variant: index)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            accountContextMenu(snapshot)
+                        }
                     }
                 }
             } else {
@@ -173,6 +195,9 @@ struct AssetsTabView: View {
                                 .padding(.vertical, 12)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            accountContextMenu(snapshot)
+                        }
 
                         if index < group.items.count - 1 {
                             Divider()
@@ -183,6 +208,121 @@ struct AssetsTabView: View {
                 }
                 .cardContainerStyle(padding: 0, cornerRadius: 22)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func accountContextMenu(_ snapshot: AccountBalanceSnapshot) -> some View {
+        Button {
+            calibratedSnapshot = snapshot
+        } label: {
+            Label("余额校准", systemImage: "slider.horizontal.3")
+        }
+
+        Button {
+            editingAccount = snapshot.account
+        } label: {
+            Label("编辑账户", systemImage: "pencil")
+        }
+
+        if snapshot.account.isArchived {
+            Button {
+                setArchived(snapshot.account, archived: false)
+            } label: {
+                Label("恢复账户", systemImage: "arrow.uturn.backward.circle")
+            }
+        } else {
+            Button {
+                setArchived(snapshot.account, archived: true)
+            } label: {
+                Label("归档账户", systemImage: "archivebox")
+            }
+        }
+    }
+
+    private var archivedAccountsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy(duration: 0.22)) {
+                    showArchivedAccounts.toggle()
+                }
+            } label: {
+                HStack {
+                    Text("已归档账户（\(archivedSnapshots.count)）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Image(systemName: showArchivedAccounts ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 6)
+                .frame(minHeight: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showArchivedAccounts {
+                VStack(spacing: 0) {
+                    ForEach(Array(archivedSnapshots.enumerated()), id: \.element.id) { index, snapshot in
+                        let account = snapshot.account
+                        HStack(spacing: 12) {
+                            Image(systemName: account.icon.isEmpty ? account.type.defaultIcon : account.icon)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, height: 34)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.05))
+                                )
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(account.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                Text("\(account.type.displayName) · \(Money.format(snapshot.balanceMinor, currencyCode: account.currencyCode))")
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.tertiary)
+                            }
+
+                            Spacer()
+
+                            Button("恢复") {
+                                setArchived(account, archived: false)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .contentShape(Rectangle())
+                        .contextMenu {
+                            accountContextMenu(snapshot)
+                        }
+
+                        if index < archivedSnapshots.count - 1 {
+                            Divider().padding(.leading, 60).opacity(0.5)
+                        }
+                    }
+                }
+                .cardContainerStyle(padding: 0, cornerRadius: 22)
+            }
+        }
+    }
+
+    private func setArchived(_ account: Account, archived: Bool) {
+        do {
+            _ = try environment.accountRepository.setAccountArchived(
+                id: account.id,
+                isArchived: archived,
+                actorID: environment.localUserID
+            )
+            environment.notifyMutation()
+            loadData()
+        } catch {
+            errorMessage = friendlyAppError(error)
         }
     }
 
@@ -505,7 +645,11 @@ struct AssetsTabView: View {
             activeLedger = ledger
             guard let ledgerID = ledger?.id else { return }
 
-            let snapshots = try environment.accountRepository.listAccountBalances(ledgerID: ledgerID)
+            let snapshots = try environment.accountRepository.listAccountBalances(
+                ledgerID: ledgerID,
+                asOfMs: nil,
+                includeArchived: true
+            )
             accountSnapshots = snapshots
             netWorthSummary = try environment.accountRepository.netWorth(ledgerID: ledgerID)
             pendingReimbursementCount = try environment.transactionRepository
@@ -642,7 +786,9 @@ func friendlyAppError(_ error: Error) -> String {
         case .invalidName: return "请输入账户名称"
         case .invalidCurrencyCode: return "货币代码须为 3 位英文字母"
         case .invalidBillingCycle: return "账单日或还款日规则无效"
+        case .invalidCreditLimit: return "信用额度不能为负数"
         case .cannotCreateSystemReceivableAccount: return "不能手动创建系统待报销账户"
+        case .cannotModifyReceivableAccount: return "系统待报销账户不支持修改或归档"
         case .cannotAdjustReceivableAccount: return "系统待报销账户不支持手动调整"
         case .balanceOverflow: return "调整差额超出计算范围"
         default: return "账户操作失败（\(accountError)）"
@@ -652,6 +798,8 @@ func friendlyAppError(_ error: Error) -> String {
         switch ledgerError {
         case .invalidName: return "请输入名称"
         case .invalidCurrencyCode: return "货币代码须为 3 位英文字母"
+        case .ledgerNotFound: return "未找到指定账本"
+        case .categoryNotFound: return "未找到指定分类"
         case .cannotDeleteSystemCategory: return "系统默认分类不可删除"
         case .cannotDeleteCategoryWithChildren: return "请先删除子分类后再删除此分类"
         case .invalidCategoryHierarchy: return "分类最多支持两级且不可循环引用"
@@ -662,6 +810,7 @@ func friendlyAppError(_ error: Error) -> String {
         switch budgetError {
         case .invalidAmount: return "预算金额不能为负数"
         case .invalidYearMonth: return "预算月份格式无效"
+        case .budgetNotFound: return "未找到指定预算"
         default: return "预算保存失败（\(budgetError)）"
         }
     }

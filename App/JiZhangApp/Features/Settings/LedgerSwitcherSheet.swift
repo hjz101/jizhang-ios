@@ -9,6 +9,8 @@ struct LedgerSwitcherSheet: View {
     @State private var newLedgerName: String = ""
     @State private var newLedgerKind: LedgerKind = .sharedReserved
     @State private var newLedgerCurrency: String = "CNY"
+    @State private var renamingLedger: Ledger?
+    @State private var renameText: String = ""
     @State private var errorMessage: String?
 
     var body: some View {
@@ -16,42 +18,53 @@ struct LedgerSwitcherSheet: View {
             List {
                 Section("已有账本") {
                     ForEach(ledgers) { ledger in
-                        Button {
-                            environment.activeLedgerID = ledger.id
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: ledger.icon)
-                                    .font(.title3)
-                                    .foregroundStyle(ledger.kind == .personal ? .blue : .pink)
-                                    .frame(width: 34, height: 34)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill((ledger.kind == .personal ? Color.blue : Color.pink).opacity(0.14))
-                                    )
+                        HStack(spacing: 12) {
+                            Button {
+                                environment.activeLedgerID = ledger.id
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: ledger.icon)
+                                        .font(.title3)
+                                        .foregroundStyle(ledger.kind == .personal ? .blue : .pink)
+                                        .frame(width: 34, height: 34)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill((ledger.kind == .personal ? Color.blue : Color.pink).opacity(0.14))
+                                        )
 
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(ledger.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                    Text(
-                                        ledger.kind == .personal
-                                            ? "个人账本 · \(ledger.currencyCode)"
-                                            : "情侣共享同步接口已就绪（本地占位）· \(ledger.currencyCode)"
-                                    )
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(ledger.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                        Text(
+                                            ledger.kind == .personal
+                                                ? "个人账本 · \(ledger.currencyCode)"
+                                                : "情侣共享同步接口已就绪（本地占位）· \(ledger.currencyCode)"
+                                        )
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    }
+
+                                    Spacer(minLength: 0)
                                 }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
 
-                                Spacer()
+                            Button("改名") {
+                                renameText = ledger.name
+                                renamingLedger = ledger
+                            }
+                            .font(.caption.weight(.medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
 
-                                if ledger.id == environment.activeLedgerID {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(Color.accentColor)
-                                }
+                            if ledger.id == environment.activeLedgerID {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.accentColor)
                             }
                         }
-                        .buttonStyle(.plain)
                     }
                 }
 
@@ -98,9 +111,42 @@ struct LedgerSwitcherSheet: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .alert(
+                "重命名账本",
+                isPresented: Binding(
+                    get: { renamingLedger != nil },
+                    set: { if !$0 { renamingLedger = nil } }
+                ),
+                presenting: renamingLedger
+            ) { ledger in
+                TextField("账本名称", text: $renameText)
+                Button("取消", role: .cancel) {
+                    renamingLedger = nil
+                }
+                Button("保存") {
+                    renamingLedger = nil
+                    renameLedger(ledger)
+                }
+            } message: { _ in
+                Text("请输入新的账本名称。")
+            }
             .onAppear {
                 loadLedgers()
             }
+        }
+    }
+
+    private func renameLedger(_ ledger: Ledger) {
+        do {
+            _ = try environment.ledgerRepository.renameLedger(
+                id: ledger.id,
+                name: renameText,
+                actorID: environment.localUserID
+            )
+            environment.notifyMutation()
+            loadLedgers()
+        } catch {
+            errorMessage = friendlyAppError(error)
         }
     }
 

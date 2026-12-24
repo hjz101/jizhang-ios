@@ -5,7 +5,25 @@ struct LedgerTabView: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
 
-    let onOpenQuickEntry: (EntryMode, TransactionDetail?, UUID?) -> Void
+    let onOpenQuickEntry: (EntryMode, TransactionDetail?, UUID?, TransactionDetail?) -> Void
+
+    private enum SearchScope: String, CaseIterable, Identifiable {
+        case currentMonth
+        case allTime
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .currentMonth: "本月"
+            case .allTime: "全部时间"
+            }
+        }
+    }
+
+    private struct SalaryEditContext: Identifiable {
+        let id = UUID()
+        let recordID: UUID
+    }
 
     @State private var selectedYear: Int
     @State private var selectedMonth: Int
@@ -16,16 +34,28 @@ struct LedgerTabView: View {
     @State private var needsSalarySlip: Bool = false
     @State private var transactions: [TransactionDetail] = []
     @State private var categoriesByID: [UUID: LedgerCore.Category] = [:]
+    @State private var categories: [LedgerCore.Category] = []
     @State private var accountsByID: [UUID: Account] = [:]
+    @State private var accounts: [Account] = []
+
+    @State private var searchText: String = ""
+    @State private var searchScope: SearchScope = .currentMonth
+    @State private var filterKind: TransactionKind? = nil
+    @State private var filterCategoryID: UUID? = nil
+    @State private var filterAccountID: UUID? = nil
+    @State private var showFilterRow: Bool = false
 
     @State private var inspectedDetail: TransactionDetail?
-    @State private var pendingQuickEntry: (EntryMode, TransactionDetail?, UUID?)?
+    @State private var pendingQuickEntry: (EntryMode, TransactionDetail?, UUID?, TransactionDetail?)?
+    @State private var pendingSalaryEditRecordID: UUID?
+    @State private var salaryEditContext: SalaryEditContext?
     @State private var pendingSalaryDeleteDetail: TransactionDetail?
     @State private var errorMessage: String?
 
     private static let gregorianCalendar = Calendar(identifier: .gregorian)
+    private static let searchLimit = 200
 
-    init(onOpenQuickEntry: @escaping (EntryMode, TransactionDetail?, UUID?) -> Void) {
+    init(onOpenQuickEntry: @escaping (EntryMode, TransactionDetail?, UUID?, TransactionDetail?) -> Void) {
         self.onOpenQuickEntry = onOpenQuickEntry
         let comps = Self.gregorianCalendar.dateComponents([.year, .month], from: Date())
         _selectedYear = State(initialValue: comps.year ?? 2026)
@@ -34,6 +64,36 @@ struct LedgerTabView: View {
 
     private var currencyCode: String {
         activeLedger?.currencyCode ?? "CNY"
+    }
+
+    private var hasFilterValues: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || filterKind != nil
+            || filterCategoryID != nil
+            || filterAccountID != nil
+    }
+
+    private var isSearchActive: Bool {
+        hasFilterValues || searchScope == .allTime
+    }
+
+    private var filterableAccounts: [Account] {
+        accounts.filter { $0.type != .receivable }
+    }
+
+    private var filterableCategories: [LedgerCore.Category] {
+        let roots = categories.filter { $0.parentID == nil }
+        let childrenByParent = Dictionary(grouping: categories.filter { $0.parentID != nil }, by: \.parentID)
+        var ordered: [LedgerCore.Category] = []
+        for root in roots {
+            ordered.append(root)
+            if let children = childrenByParent[root.id] {
+                ordered.append(contentsOf: children)
+            }
+        }
+        let seen = Set(ordered.map(\.id))
+        ordered.append(contentsOf: categories.filter { !seen.contains($0.id) })
+        return ordered
     }
 
     private struct DayGroup: Identifiable {
@@ -81,16 +141,22 @@ struct LedgerTabView: View {
                             shiftMonth(by: delta)
                         }
 
-                        if let summary {
-                            MonthlySummaryCard(
-                                summary: summary,
-                                budgetPace: budgetPace,
-                                currencyCode: currencyCode
-                            )
-                        }
+                        searchAndFilterCard
 
-                        if needsSalarySlip {
-                            salaryBanner
+                        if isSearchActive {
+                            searchResultBadge
+                        } else {
+                            if let summary {
+                                MonthlySummaryCard(
+                                    summary: summary,
+                                    budgetPace: budgetPace,
+                                    currencyCode: currencyCode
+                                )
+                            }
+
+                            if needsSalarySlip {
+                                salaryBanner
+                            }
                         }
 
                         if let errorMessage {
@@ -102,14 +168,32 @@ struct LedgerTabView: View {
                         }
 
                         if dayGroups.isEmpty {
-                            ContentUnavailableView(
-                                "本月暂无记录",
-                                systemImage: "tray",
-                                description: Text("轻点右下角「+」开始记录第一笔收支。")
-                            )
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .cardContainerStyle(padding: 12, cornerRadius: 24)
+                            if isSearchActive {
+                                VStack(spacing: 10) {
+                                    ContentUnavailableView(
+                                        "未找到匹配记录",
+                                        systemImage: "magnifyingglass",
+                                        description: Text("尝试调整筛选条件，或切换至「全部时间」查找。")
+                                    )
+                                    Button("重置筛选") {
+                                        resetFilters()
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .buttonStyle(.bordered)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .cardContainerStyle(padding: 12, cornerRadius: 24)
+                            } else {
+                                ContentUnavailableView(
+                                    "本月暂无记录",
+                                    systemImage: "tray",
+                                    description: Text("轻点右下角「+」开始记录第一笔收支。")
+                                )
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .cardContainerStyle(padding: 12, cornerRadius: 24)
+                            }
                         } else {
                             ForEach(dayGroups) { group in
                                 dayGroupCard(group)
@@ -120,30 +204,51 @@ struct LedgerTabView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 92)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .navigationTitle(activeLedger?.name ?? "明细")
             .sheet(item: $inspectedDetail, onDismiss: {
                 if let request = pendingQuickEntry {
                     pendingQuickEntry = nil
-                    onOpenQuickEntry(request.0, request.1, request.2)
+                    onOpenQuickEntry(request.0, request.1, request.2, request.3)
+                } else if let recordID = pendingSalaryEditRecordID {
+                    pendingSalaryEditRecordID = nil
+                    salaryEditContext = SalaryEditContext(recordID: recordID)
                 }
             }) { detail in
                 TransactionDetailSheet(
                     detail: detail,
                     categoriesByID: categoriesByID,
                     accountsByID: accountsByID,
+                    onRequestEdit: { target in
+                        pendingQuickEntry = (Self.entryMode(for: target.transaction.kind), nil, nil, target)
+                        inspectedDetail = nil
+                    },
+                    onRequestEditSalary: { recordID in
+                        pendingSalaryEditRecordID = recordID
+                        inspectedDetail = nil
+                    },
                     onRequestRefund: { parent in
-                        pendingQuickEntry = (.refund, parent, nil)
+                        pendingQuickEntry = (.refund, parent, nil, nil)
                         inspectedDetail = nil
                     },
                     onRequestReimbursement: { expenseID in
-                        pendingQuickEntry = (.reimbursement, nil, expenseID)
+                        pendingQuickEntry = (.reimbursement, nil, expenseID, nil)
                         inspectedDetail = nil
                     },
                     onMutated: {
                         loadData()
                     }
                 )
+            }
+            .sheet(item: $salaryEditContext) { context in
+                SalarySlipConfirmationSheet(
+                    ledgerID: activeLedger?.id ?? environment.activeLedgerID,
+                    currencyCode: currencyCode,
+                    initialEditingRecordID: context.recordID
+                ) {
+                    loadData()
+                }
             }
             .alert(
                 "确认删除工资单",
@@ -163,10 +268,204 @@ struct LedgerTabView: View {
             } message: { _ in
                 Text("删除后将移除本月整条工资单记录（含关联公积金入账），并同步更新账户余额。")
             }
-            .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)-\(selectedYear)-\(selectedMonth)") {
+            .task(id: queryTaskKey) {
                 loadData()
             }
         }
+    }
+
+    private var queryTaskKey: String {
+        let kindKey = filterKind?.rawValue ?? "all"
+        let catKey = filterCategoryID?.uuidString ?? "all"
+        let accKey = filterAccountID?.uuidString ?? "all"
+        return "\(environment.activeLedgerID)-\(environment.refreshToken)-\(selectedYear)-\(selectedMonth)-\(searchScope.rawValue)-\(kindKey)-\(catKey)-\(accKey)-\(searchText)"
+    }
+
+    private var searchAndFilterCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let shouldShowFilters = showFilterRow || isSearchActive
+
+        return VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                TextField("搜索商户、备注或分类", text: $searchText)
+                    .font(.subheadline)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除搜索词")
+                }
+
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        showFilterRow.toggle()
+                    }
+                } label: {
+                    Image(systemName: isSearchActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(isSearchActive ? accent : .secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("筛选条件")
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+
+            if shouldShowFilters {
+                Divider().opacity(0.45)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    GlassEffectContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button {
+                                searchScope = searchScope == .currentMonth ? .allTime : .currentMonth
+                            } label: {
+                                filterPillLabel(
+                                    text: searchScope.label,
+                                    systemImage: searchScope == .allTime ? "clock.arrow.circlepath" : "calendar",
+                                    isActive: searchScope == .allTime
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            Menu {
+                                Button("全部类型") { filterKind = nil }
+                                ForEach(TransactionKind.allCases, id: \.self) { kind in
+                                    Button {
+                                        filterKind = kind
+                                    } label: {
+                                        if filterKind == kind {
+                                            Label(Self.kindFilterLabel(kind), systemImage: "checkmark")
+                                        } else {
+                                            Text(Self.kindFilterLabel(kind))
+                                        }
+                                    }
+                                }
+                            } label: {
+                                filterPillLabel(
+                                    text: filterKind.map(Self.kindFilterLabel) ?? "类型",
+                                    systemImage: "tag",
+                                    isActive: filterKind != nil
+                                )
+                            }
+
+                            Menu {
+                                Button("全部分类") { filterCategoryID = nil }
+                                ForEach(filterableCategories) { category in
+                                    Button {
+                                        filterCategoryID = category.id
+                                    } label: {
+                                        let prefix = category.parentID == nil ? "" : "└ "
+                                        if filterCategoryID == category.id {
+                                            Label("\(prefix)\(category.name)", systemImage: "checkmark")
+                                        } else {
+                                            Text("\(prefix)\(category.name)")
+                                        }
+                                    }
+                                }
+                            } label: {
+                                filterPillLabel(
+                                    text: filterCategoryID.flatMap { categoriesByID[$0]?.name } ?? "分类",
+                                    systemImage: "square.grid.2x2",
+                                    isActive: filterCategoryID != nil
+                                )
+                            }
+
+                            Menu {
+                                Button("全部账户") { filterAccountID = nil }
+                                ForEach(filterableAccounts) { account in
+                                    Button {
+                                        filterAccountID = account.id
+                                    } label: {
+                                        let suffix = account.isArchived ? "（已归档）" : ""
+                                        if filterAccountID == account.id {
+                                            Label("\(account.name)\(suffix)", systemImage: "checkmark")
+                                        } else {
+                                            Text("\(account.name)\(suffix)")
+                                        }
+                                    }
+                                }
+                            } label: {
+                                filterPillLabel(
+                                    text: filterAccountID.flatMap { accountsByID[$0]?.name } ?? "账户",
+                                    systemImage: "creditcard",
+                                    isActive: filterAccountID != nil
+                                )
+                            }
+
+                            if isSearchActive {
+                                Button {
+                                    resetFilters()
+                                } label: {
+                                    Text("重置")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.red)
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 30)
+                                        .background(Capsule().fill(Color.red.opacity(0.12)))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 10)
+                    }
+                }
+            }
+        }
+        .cardContainerStyle(padding: 0, cornerRadius: 20)
+    }
+
+    private func filterPillLabel(text: String, systemImage: String, isActive: Bool) -> some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return HStack(spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.caption2)
+            Text(text)
+                .font(.caption.weight(isActive ? .semibold : .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(isActive ? .white : .primary)
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(
+            Capsule()
+                .fill(isActive ? accent.opacity(0.92) : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.055))
+        )
+    }
+
+    private var searchResultBadge: some View {
+        HStack {
+            Label(
+                transactions.count >= Self.searchLimit
+                    ? "显示前 \(transactions.count) 条匹配记录"
+                    : "共 \(transactions.count) 条匹配记录",
+                systemImage: "sparkle.magnifyingglass"
+            )
+            .font(.caption.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(environment.themeAccent.accentColor(for: colorScheme))
+            Spacer()
+            Text(searchScope == .allTime ? "全部时间" : "\(String(selectedYear))年\(selectedMonth)月")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .cardContainerStyle(padding: 0, cornerRadius: 16)
     }
 
     private func dayGroupCard(_ group: DayGroup) -> some View {
@@ -200,9 +499,25 @@ struct LedgerTabView: View {
                     inspectedDetail = detail
                 }
                 .contextMenu {
+                    if detail.transaction.kind == .salaryCredit {
+                        if let recordID = detail.transaction.salaryRecordID {
+                            Button {
+                                salaryEditContext = SalaryEditContext(recordID: recordID)
+                            } label: {
+                                Label("编辑", systemImage: "pencil")
+                            }
+                        }
+                    } else if detail.transaction.kind != .reimbursementSettlement {
+                        Button {
+                            onOpenQuickEntry(Self.entryMode(for: detail.transaction.kind), nil, nil, detail)
+                        } label: {
+                            Label("编辑", systemImage: "pencil")
+                        }
+                    }
+
                     if detail.transaction.kind == .expense {
                         Button {
-                            onOpenQuickEntry(.refund, detail, nil)
+                            onOpenQuickEntry(.refund, detail, nil, nil)
                         } label: {
                             Label("发起退款", systemImage: "arrow.uturn.backward")
                         }
@@ -232,7 +547,7 @@ struct LedgerTabView: View {
     private var salaryBanner: some View {
         let incomeTint = environment.themeAccent.incomeColor(for: colorScheme)
         return Button {
-            onOpenQuickEntry(.salary, nil, nil)
+            onOpenQuickEntry(.salary, nil, nil, nil)
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "banknote.fill")
@@ -270,6 +585,14 @@ struct LedgerTabView: View {
         }
     }
 
+    private func resetFilters() {
+        searchText = ""
+        searchScope = .currentMonth
+        filterKind = nil
+        filterCategoryID = nil
+        filterAccountID = nil
+    }
+
     private func loadData() {
         do {
             let ledgers = try environment.ledgerRepository.listLedgers()
@@ -277,44 +600,91 @@ struct LedgerTabView: View {
             activeLedger = ledger
             guard let ledgerID = ledger?.id else { return }
 
-            let categories = try environment.ledgerRepository.listCategories(ledgerID: ledgerID)
-            categoriesByID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+            let loadedCategories = try environment.ledgerRepository.listCategories(ledgerID: ledgerID)
+            categories = loadedCategories
+            categoriesByID = Dictionary(uniqueKeysWithValues: loadedCategories.map { ($0.id, $0) })
 
-            let accountSnapshots = try environment.accountRepository.listAccountBalances(ledgerID: ledgerID)
+            let accountSnapshots = try environment.accountRepository.listAccountBalances(
+                ledgerID: ledgerID,
+                asOfMs: nil,
+                includeArchived: true
+            )
+            accounts = accountSnapshots.map(\.account)
             accountsByID = Dictionary(uniqueKeysWithValues: accountSnapshots.map { ($0.account.id, $0.account) })
 
-            summary = try environment.insightsService.monthlySummary(
-                ledgerID: ledgerID,
-                year: selectedYear,
-                month: selectedMonth,
-                refundMode: .byOccurrenceMonth
-            )
-            budgetPace = try environment.insightsService.budgetPace(
-                ledgerID: ledgerID,
-                year: selectedYear,
-                month: selectedMonth,
-                referenceDate: Date(),
-                refundMode: .byOccurrenceMonth
-            )
-
-            if ledger?.kind == .personal {
-                needsSalarySlip = try environment.salaryRepository.needsCurrentMonthSlip(
+            let range = Self.monthRangeMs(year: selectedYear, month: selectedMonth)
+            if isSearchActive {
+                let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let filter = TransactionSearchFilter(
+                    query: query.isEmpty ? nil : query,
+                    kind: filterKind,
+                    categoryID: filterCategoryID,
+                    accountID: filterAccountID,
+                    fromMs: searchScope == .currentMonth ? range.fromMs : nil,
+                    toMs: searchScope == .currentMonth ? range.toMs : nil,
+                    limit: Self.searchLimit
+                )
+                transactions = try environment.transactionRepository.searchTransactions(
                     ledgerID: ledgerID,
-                    referenceDate: Date()
+                    filter: filter
                 )
             } else {
-                needsSalarySlip = false
-            }
+                summary = try environment.insightsService.monthlySummary(
+                    ledgerID: ledgerID,
+                    year: selectedYear,
+                    month: selectedMonth,
+                    refundMode: .byOccurrenceMonth
+                )
+                budgetPace = try environment.insightsService.budgetPace(
+                    ledgerID: ledgerID,
+                    year: selectedYear,
+                    month: selectedMonth,
+                    referenceDate: Date(),
+                    refundMode: .byOccurrenceMonth
+                )
 
-            let range = Self.monthRangeMs(year: selectedYear, month: selectedMonth)
-            transactions = try environment.transactionRepository.fetchLedgerTransactions(
-                ledgerID: ledgerID,
-                fromMs: range.fromMs,
-                toMs: range.toMs
-            )
+                if ledger?.kind == .personal {
+                    needsSalarySlip = try environment.salaryRepository.needsCurrentMonthSlip(
+                        ledgerID: ledgerID,
+                        referenceDate: Date()
+                    )
+                } else {
+                    needsSalarySlip = false
+                }
+
+                transactions = try environment.transactionRepository.fetchLedgerTransactions(
+                    ledgerID: ledgerID,
+                    fromMs: range.fromMs,
+                    toMs: range.toMs
+                )
+            }
             errorMessage = nil
         } catch {
             errorMessage = QuickEntrySheet.friendlyError(error)
+        }
+    }
+
+    private static func kindFilterLabel(_ kind: TransactionKind) -> String {
+        switch kind {
+        case .expense: "支出"
+        case .income: "收入"
+        case .transfer: "转账"
+        case .refund: "退款"
+        case .reimbursementSettlement: "报销"
+        case .salaryCredit: "工资"
+        case .balanceAdjustment: "校准"
+        }
+    }
+
+    private static func entryMode(for kind: TransactionKind) -> EntryMode {
+        switch kind {
+        case .expense: .expense
+        case .income: .income
+        case .transfer: .transfer
+        case .refund: .refund
+        case .reimbursementSettlement: .reimbursement
+        case .salaryCredit: .salary
+        case .balanceAdjustment: .expense
         }
     }
 

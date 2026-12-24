@@ -7,7 +7,22 @@ struct SalarySlipConfirmationSheet: View {
 
     let ledgerID: UUID
     let currencyCode: String
+    let initialEditingRecordID: UUID?
     let onMutated: (() -> Void)?
+
+    @State private var didApplyInitialEditingRecord = false
+
+    init(
+        ledgerID: UUID,
+        currencyCode: String,
+        initialEditingRecordID: UUID? = nil,
+        onMutated: (() -> Void)? = nil
+    ) {
+        self.ledgerID = ledgerID
+        self.currencyCode = currencyCode
+        self.initialEditingRecordID = initialEditingRecordID
+        self.onMutated = onMutated
+    }
 
     @State private var activeLedger: Ledger?
     @State private var profile: SalaryProfile?
@@ -302,7 +317,14 @@ struct SalarySlipConfirmationSheet: View {
             recentRecords = try environment.salaryRepository.listSalaryRecords(ledgerID: ledgerID)
                 .sorted { $0.yearMonth > $1.yearMonth }
 
-            if applyProfileIfNew && editingRecordID == nil {
+            if !didApplyInitialEditingRecord, let targetID = initialEditingRecordID {
+                didApplyInitialEditingRecord = true
+                if let target = recentRecords.first(where: { $0.id == targetID }) {
+                    loadRecordForEdit(target)
+                } else {
+                    errorMessage = "未找到对应的工资条记录"
+                }
+            } else if applyProfileIfNew && editingRecordID == nil {
                 resetToProfileDefaults()
             } else {
                 ensureValidAccountSelection()
