@@ -1,0 +1,771 @@
+import Foundation
+import GRDB
+
+public struct BootstrapContext: Sendable, Equatable {
+    public let ledgerID: UUID
+    public let userID: UUID
+    public let receivableAccountID: UUID
+
+    public init(ledgerID: UUID, userID: UUID, receivableAccountID: UUID) {
+        self.ledgerID = ledgerID
+        self.userID = userID
+        self.receivableAccountID = receivableAccountID
+    }
+}
+
+public enum DatabaseManagerError: Error, Sendable, Equatable {
+    case missingReceivableAccount(ledgerID: UUID)
+    case invalidStoredUUID(String)
+}
+
+public final class DatabaseManager: Sendable {
+    public let writer: any DatabaseWriter
+
+    public var reader: any DatabaseReader { writer }
+
+    private static let maxPreMigrationSnapshots = 5
+    private static let preMigrationPrefix = "pre-migration-"
+
+    private init(writer: any DatabaseWriter) {
+        self.writer = writer
+    }
+
+    public init(path: String, backupsDirectory: URL?) throws {
+        let dbURL = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(
+            at: dbURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+
+        let existedBefore = FileManager.default.fileExists(atPath: path)
+
+        var config = Configuration()
+        config.foreignKeysEnabled = true
+        let pool = try DatabasePool(path: path, configuration: config)
+        let migrator = Self.makeMigrator()
+
+        // Check existence rather than pre-open file size: SQLite leaves a freshly created
+        // rollback-mode DB at 0 bytes until its first write or WAL switch.
+        if existedBefore, let backupsDirectory {
+            let hasCompleted = try pool.read { db in
+                try migrator.hasCompletedMigrations(db)
+            }
+            if !hasCompleted {
+                try Self.createPreMigrationSnapshot(from: pool, in: backupsDirectory)
+            }
+        }
+
+        try migrator.migrate(pool)
+        self.writer = pool
+    }
+
+    public static func inMemory() throws -> DatabaseManager {
+        var config = Configuration()
+        config.foreignKeysEnabled = true
+        let queue = try DatabaseQueue(configuration: config)
+        try makeMigrator().migrate(queue)
+        return DatabaseManager(writer: queue)
+    }
+
+    /// Creates a consistent online SQLite backup (safe in WAL mode) at `destinationURL`.
+    public func backupSQLite(to destinationURL: URL) throws {
+        try Self.backup(writer, to: destinationURL)
+    }
+
+    /// Idempotently creates the default personal ledger, owner member, receivable account,
+    /// and built-in Chinese categories. Returns the existing personal ledger context if present.
+    public func bootstrapDefaultPersonalLedger(localUserID: UUID) throws -> BootstrapContext {
+        try writer.write { db in
+            if let existing = try Row.fetchOne(
+                db,
+                sql: """
+                SELECT id, owner_id FROM ledgers
+                WHERE kind = 'personal' AND deleted_at IS NULL
+                ORDER BY created_at ASC
+                LIMIT 1
+                """
+            ) {
+                let ledgerIDStr: String = existing["id"]
+                let ownerIDStr: String = existing["owner_id"]
+                guard let ledgerID = UUID(uuidString: ledgerIDStr) else {
+                    throw DatabaseManagerError.invalidStoredUUID(ledgerIDStr)
+                }
+                guard let ownerID = UUID(uuidString: ownerIDStr) else {
+                    throw DatabaseManagerError.invalidStoredUUID(ownerIDStr)
+                }
+                guard let receivableStr = try String.fetchOne(
+                    db,
+                    sql: """
+                    SELECT id FROM accounts
+                    WHERE ledger_id = ? AND account_type = 'receivable' AND deleted_at IS NULL
+                    LIMIT 1
+                    """,
+                    arguments: [ledgerIDStr]
+                ) else {
+                    throw DatabaseManagerError.missingReceivableAccount(ledgerID: ledgerID)
+                }
+                guard let receivableID = UUID(uuidString: receivableStr) else {
+                    throw DatabaseManagerError.invalidStoredUUID(receivableStr)
+                }
+                return BootstrapContext(
+                    ledgerID: ledgerID,
+                    userID: ownerID,
+                    receivableAccountID: receivableID
+                )
+            }
+
+            let nowMs = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let ledgerID = UUID()
+            let memberRowID = UUID()
+            let receivableID = UUID()
+
+            try db.execute(
+                sql: """
+                INSERT INTO ledgers (
+                    id, name, icon, currency_code, kind, owner_id,
+                    created_by, updated_by, created_at, updated_at, sync_version
+                ) VALUES (?, ?, ?, 'CNY', 'personal', ?, ?, ?, ?, ?, 0)
+                """,
+                arguments: [
+                    ledgerID.uuidString, "个人账本", "book.closed.fill",
+                    localUserID.uuidString, localUserID.uuidString, localUserID.uuidString,
+                    nowMs, nowMs
+                ]
+            )
+            try SyncOutboxWriter.record(
+                db,
+                entityType: .ledger,
+                entityID: ledgerID,
+                ledgerID: ledgerID,
+                operation: .insert,
+                payloadJSON: Self.encodeJSON([
+                    "id": ledgerID.uuidString,
+                    "name": "个人账本",
+                    "currency_code": "CNY",
+                    "kind": "personal",
+                    "owner_id": localUserID.uuidString
+                ]),
+                nowMs: nowMs
+            )
+
+            try db.execute(
+                sql: """
+                INSERT INTO ledger_members (
+                    id, ledger_id, member_id, display_name, role, joined_at,
+                    created_by, updated_by, created_at, updated_at, sync_version
+                ) VALUES (?, ?, ?, ?, 'owner', ?, ?, ?, ?, ?, 0)
+                """,
+                arguments: [
+                    memberRowID.uuidString, ledgerID.uuidString, localUserID.uuidString,
+                    "我", nowMs, localUserID.uuidString, localUserID.uuidString, nowMs, nowMs
+                ]
+            )
+            try SyncOutboxWriter.record(
+                db,
+                entityType: .ledgerMember,
+                entityID: memberRowID,
+                ledgerID: ledgerID,
+                operation: .insert,
+                payloadJSON: Self.encodeJSON([
+                    "id": memberRowID.uuidString,
+                    "ledger_id": ledgerID.uuidString,
+                    "member_id": localUserID.uuidString,
+                    "role": "owner"
+                ]),
+                nowMs: nowMs
+            )
+
+            try db.execute(
+                sql: """
+                INSERT INTO accounts (
+                    id, ledger_id, name, account_type, currency_code,
+                    initial_balance_minor, include_in_net_worth, icon,
+                    is_system, is_archived, sort_order,
+                    created_by, updated_by, created_at, updated_at, sync_version
+                ) VALUES (?, ?, ?, 'receivable', 'CNY', 0, 1, ?, 1, 0, 999, ?, ?, ?, ?, 0)
+                """,
+                arguments: [
+                    receivableID.uuidString, ledgerID.uuidString, "待报销/应收",
+                    "arrow.trianglehead.2.clockwise.rotate.90",
+                    localUserID.uuidString, localUserID.uuidString, nowMs, nowMs
+                ]
+            )
+            try SyncOutboxWriter.record(
+                db,
+                entityType: .account,
+                entityID: receivableID,
+                ledgerID: ledgerID,
+                operation: .insert,
+                payloadJSON: Self.encodeJSON([
+                    "id": receivableID.uuidString,
+                    "ledger_id": ledgerID.uuidString,
+                    "name": "待报销/应收",
+                    "account_type": "receivable"
+                ]),
+                nowMs: nowMs
+            )
+
+            try Self.seedDefaultCategories(
+                in: db,
+                ledgerID: ledgerID,
+                actorID: localUserID,
+                nowMs: nowMs
+            )
+
+            return BootstrapContext(
+                ledgerID: ledgerID,
+                userID: localUserID,
+                receivableAccountID: receivableID
+            )
+        }
+    }
+
+    // MARK: - Snapshots & Backup
+
+    private static func createPreMigrationSnapshot(
+        from writer: any DatabaseWriter,
+        in backupsDirectory: URL
+    ) throws {
+        try FileManager.default.createDirectory(
+            at: backupsDirectory,
+            withIntermediateDirectories: true
+        )
+        let timestamp = snapshotTimestampString(Date())
+        let shortID = String(UUID().uuidString.prefix(8))
+        let snapshotURL = backupsDirectory.appendingPathComponent(
+            "\(preMigrationPrefix)\(timestamp)-\(shortID).sqlite"
+        )
+        try backup(writer, to: snapshotURL)
+        try prunePreMigrationSnapshots(in: backupsDirectory, keepNewest: maxPreMigrationSnapshots)
+    }
+
+    static func backup(_ writer: any DatabaseWriter, to destinationURL: URL) throws {
+        let fm = FileManager.default
+        let parentDir = destinationURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+
+        let tempURL = parentDir.appendingPathComponent(".\(UUID().uuidString).tmp.sqlite")
+        defer {
+            try? fm.removeItem(at: tempURL)
+            try? removeSQLiteSidecars(for: tempURL, fileManager: fm)
+        }
+
+        let destQueue = try DatabaseQueue(path: tempURL.path)
+        try writer.backup(to: destQueue)
+        // Clear WAL header flag copied from DatabasePool so standalone backups open cleanly with readonly=true and no -shm sidecar.
+        try destQueue.writeWithoutTransaction { db in
+            try db.execute(sql: "PRAGMA journal_mode = DELETE")
+        }
+        try destQueue.close()
+
+        if fm.fileExists(atPath: destinationURL.path) {
+            _ = try fm.replaceItemAt(destinationURL, withItemAt: tempURL)
+        } else {
+            try fm.moveItem(at: tempURL, to: destinationURL)
+        }
+        // Clear any stale WAL/SHM/journal sidecars from a previously opened DB at destinationURL.
+        try removeSQLiteSidecars(for: destinationURL, fileManager: fm)
+    }
+
+    static func removeSQLiteSidecars(for databaseURL: URL, fileManager: FileManager) throws {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecarPath = databaseURL.path + suffix
+            guard fileManager.fileExists(atPath: sidecarPath) else { continue }
+            try fileManager.removeItem(atPath: sidecarPath)
+        }
+    }
+
+    private static func prunePreMigrationSnapshots(in directory: URL, keepNewest: Int) throws {
+        let fm = FileManager.default
+        let urls = try fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ).filter { url in
+            let name = url.lastPathComponent
+            return name.hasPrefix(preMigrationPrefix) && name.hasSuffix(".sqlite")
+        }
+
+        guard urls.count > keepNewest else { return }
+
+        let sorted = urls.sorted { lhs, rhs in
+            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if lDate != rDate { return lDate > rDate }
+            return lhs.lastPathComponent > rhs.lastPathComponent
+        }
+
+        for oldURL in sorted.dropFirst(keepNewest) {
+            try fm.removeItem(at: oldURL)
+        }
+    }
+
+    private static func snapshotTimestampString(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd'T'HHmmssSSS'Z'"
+        return formatter.string(from: date)
+    }
+
+    private static func encodeJSON(_ dict: [String: String]) -> String {
+        let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
+        return data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    // MARK: - Default Category Seeds
+
+    private struct CategorySeed: Sendable {
+        let name: String
+        let icon: String
+        let colorToken: String
+        let direction: String
+    }
+
+    static func seedDefaultCategories(
+        in db: Database,
+        ledgerID: UUID,
+        actorID: UUID,
+        nowMs: Int64
+    ) throws {
+        for (index, seed) in defaultCategories.enumerated() {
+            let categoryID = UUID()
+            try db.execute(
+                sql: """
+                INSERT INTO categories (
+                    id, ledger_id, parent_id, name, icon, color_token,
+                    direction, sort_order, is_system,
+                    created_by, updated_by, created_at, updated_at, sync_version
+                ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 0)
+                """,
+                arguments: [
+                    categoryID.uuidString, ledgerID.uuidString,
+                    seed.name, seed.icon, seed.colorToken, seed.direction, index,
+                    actorID.uuidString, actorID.uuidString, nowMs, nowMs
+                ]
+            )
+            try SyncOutboxWriter.record(
+                db,
+                entityType: .category,
+                entityID: categoryID,
+                ledgerID: ledgerID,
+                operation: .insert,
+                payloadJSON: encodeJSON([
+                    "id": categoryID.uuidString,
+                    "ledger_id": ledgerID.uuidString,
+                    "name": seed.name,
+                    "direction": seed.direction
+                ]),
+                nowMs: nowMs
+            )
+        }
+    }
+
+    private static let defaultCategories: [CategorySeed] = [
+        .init(name: "餐饮", icon: "fork.knife", colorToken: "orange", direction: "expense"),
+        .init(name: "交通", icon: "car.fill", colorToken: "blue", direction: "expense"),
+        .init(name: "购物", icon: "bag.fill", colorToken: "pink", direction: "expense"),
+        .init(name: "日用", icon: "cart.fill", colorToken: "teal", direction: "expense"),
+        .init(name: "住房", icon: "house.fill", colorToken: "indigo", direction: "expense"),
+        .init(name: "医疗", icon: "cross.case.fill", colorToken: "red", direction: "expense"),
+        .init(name: "娱乐", icon: "gamecontroller.fill", colorToken: "purple", direction: "expense"),
+        .init(name: "人情", icon: "gift.fill", colorToken: "rose", direction: "expense"),
+        .init(name: "手续费", icon: "percent", colorToken: "gray", direction: "expense"),
+        .init(name: "其他", icon: "ellipsis.circle.fill", colorToken: "slate", direction: "expense"),
+        .init(name: "工资", icon: "banknote.fill", colorToken: "green", direction: "income"),
+        .init(name: "奖金", icon: "star.fill", colorToken: "yellow", direction: "income"),
+        .init(name: "其他", icon: "ellipsis.circle.fill", colorToken: "slate", direction: "income")
+    ]
+
+    // MARK: - Schema Migrations
+
+    private static func makeMigrator() -> DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+
+        migrator.registerMigration("v1_initial_schema") { db in
+            try db.execute(sql: """
+                CREATE TABLE ledgers (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    icon TEXT NOT NULL,
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    kind TEXT NOT NULL CHECK (kind IN ('personal', 'shared_reserved')),
+                    owner_id TEXT NOT NULL,
+                    created_by TEXT NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    sync_version INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE ledger_members (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    member_id TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('owner', 'editor', 'viewer')),
+                    joined_at INTEGER NOT NULL,
+                    created_by TEXT NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    sync_version INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE UNIQUE INDEX idx_ledger_members_unique_active
+                    ON ledger_members(ledger_id, member_id)
+                    WHERE deleted_at IS NULL;
+
+                CREATE TABLE accounts (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    name TEXT NOT NULL,
+                    account_type TEXT NOT NULL CHECK (account_type IN (
+                        'cash', 'debit_card', 'digital_wallet', 'credit_card',
+                        'housing_fund', 'receivable', 'investment_manual'
+                    )),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    initial_balance_minor INTEGER NOT NULL DEFAULT 0,
+                    include_in_net_worth INTEGER NOT NULL DEFAULT 1 CHECK (include_in_net_worth IN (0, 1)),
+                    credit_limit_minor INTEGER NULL,
+                    statement_day INTEGER NULL CHECK (statement_day IS NULL OR (statement_day BETWEEN 1 AND 28)),
+                    repayment_rule_type TEXT NULL CHECK (
+                        repayment_rule_type IS NULL
+                        OR repayment_rule_type IN ('fixed_day', 'days_after_statement')
+                    ),
+                    repayment_day_value INTEGER NULL CHECK (
+                        repayment_day_value IS NULL
+                        OR (repayment_rule_type = 'fixed_day' AND repayment_day_value BETWEEN 1 AND 28)
+                        OR (repayment_rule_type = 'days_after_statement' AND repayment_day_value >= 1)
+                        OR (repayment_rule_type IS NULL AND repayment_day_value >= 1)
+                    ),
+                    icon TEXT NOT NULL DEFAULT 'creditcard',
+                    color_token TEXT NULL,
+                    is_system INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1)),
+                    is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_by TEXT NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    sync_version INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE UNIQUE INDEX idx_accounts_receivable_per_ledger
+                    ON accounts(ledger_id, account_type)
+                    WHERE account_type = 'receivable' AND deleted_at IS NULL;
+
+                CREATE INDEX idx_accounts_ledger_sort
+                    ON accounts(ledger_id, sort_order)
+                    WHERE deleted_at IS NULL;
+
+                CREATE TABLE categories (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    parent_id TEXT NULL REFERENCES categories(id),
+                    name TEXT NOT NULL,
+                    icon TEXT NOT NULL,
+                    color_token TEXT NOT NULL,
+                    direction TEXT NOT NULL CHECK (direction IN ('expense', 'income')),
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    is_system INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1)),
+                    created_by TEXT NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    sync_version INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE INDEX idx_categories_ledger_direction
+                    ON categories(ledger_id, direction, sort_order)
+                    WHERE deleted_at IS NULL;
+
+                CREATE TABLE transactions (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    kind TEXT NOT NULL CHECK (kind IN (
+                        'expense', 'income', 'transfer', 'refund',
+                        'reimbursement_settlement', 'salary_credit', 'balance_adjustment'
+                    )),
+                    amount_minor INTEGER NOT NULL DEFAULT 0 CHECK (amount_minor >= 0),
+                    signed_delta_minor INTEGER NULL,
+                    adjustment_subtype TEXT NULL CHECK (
+                        adjustment_subtype IS NULL
+                        OR adjustment_subtype IN ('calibration', 'valuation_change')
+                    ),
+                    fee_minor INTEGER NOT NULL DEFAULT 0 CHECK (fee_minor >= 0),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    occurred_at INTEGER NOT NULL,
+                    account_id TEXT NOT NULL REFERENCES accounts(id),
+                    counterparty_account_id TEXT NULL REFERENCES accounts(id),
+                    category_id TEXT NULL REFERENCES categories(id),
+                    merchant TEXT NULL,
+                    note TEXT NULL,
+                    tags_json TEXT NULL,
+                    parent_transaction_id TEXT NULL REFERENCES transactions(id),
+                    parent_split_id TEXT NULL REFERENCES transaction_splits(id),
+                    refund_reimbursable_offset_minor INTEGER NOT NULL DEFAULT 0 CHECK (refund_reimbursable_offset_minor >= 0),
+                    reimbursable_minor INTEGER NOT NULL DEFAULT 0 CHECK (reimbursable_minor >= 0),
+                    reimbursed_minor INTEGER NOT NULL DEFAULT 0 CHECK (reimbursed_minor >= 0),
+                    written_off_minor INTEGER NOT NULL DEFAULT 0 CHECK (written_off_minor >= 0),
+                    written_off_at INTEGER NULL,
+                    reimbursement_status TEXT NULL CHECK (
+                        reimbursement_status IS NULL
+                        OR reimbursement_status IN ('none', 'pending', 'partial', 'settled', 'written_off')
+                    ),
+                    salary_record_id TEXT NULL REFERENCES salary_records(id),
+                    salary_component TEXT NULL CHECK (
+                        salary_component IS NULL
+                        OR salary_component IN ('net_pay', 'housing_fund')
+                    ),
+                    import_batch_id TEXT NULL REFERENCES import_batches(id),
+                    external_source TEXT NULL,
+                    external_tx_id TEXT NULL,
+                    dedup_fingerprint TEXT NULL,
+                    is_split INTEGER NOT NULL DEFAULT 0 CHECK (is_split IN (0, 1)),
+                    created_by TEXT NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    sync_version INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE UNIQUE INDEX idx_transactions_external_unique
+                    ON transactions(external_source, external_tx_id)
+                    WHERE external_source IS NOT NULL
+                      AND external_tx_id IS NOT NULL
+                      AND deleted_at IS NULL;
+
+                CREATE INDEX idx_transactions_ledger_occurred
+                    ON transactions(ledger_id, occurred_at)
+                    WHERE deleted_at IS NULL;
+
+                CREATE INDEX idx_transactions_account_occurred
+                    ON transactions(account_id, occurred_at)
+                    WHERE deleted_at IS NULL;
+
+                CREATE INDEX idx_transactions_parent
+                    ON transactions(parent_transaction_id)
+                    WHERE parent_transaction_id IS NOT NULL AND deleted_at IS NULL;
+
+                CREATE INDEX idx_transactions_salary_record
+                    ON transactions(salary_record_id)
+                    WHERE salary_record_id IS NOT NULL;
+
+                CREATE TABLE transaction_splits (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    transaction_id TEXT NOT NULL REFERENCES transactions(id),
+                    category_id TEXT NOT NULL REFERENCES categories(id),
+                    amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+                    reimbursable_minor INTEGER NOT NULL DEFAULT 0 CHECK (reimbursable_minor >= 0),
+                    note TEXT NULL,
+                    created_by TEXT NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    sync_version INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE INDEX idx_transaction_splits_tx
+                    ON transaction_splits(transaction_id)
+                    WHERE deleted_at IS NULL;
+
+                CREATE TABLE reimbursement_links (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    settlement_transaction_id TEXT NOT NULL REFERENCES transactions(id),
+                    expense_transaction_id TEXT NOT NULL REFERENCES transactions(id),
+                    settled_minor INTEGER NOT NULL CHECK (settled_minor > 0),
+                    created_by TEXT NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    sync_version INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE INDEX idx_reimbursement_links_expense
+                    ON reimbursement_links(expense_transaction_id)
+                    WHERE deleted_at IS NULL;
+
+                CREATE INDEX idx_reimbursement_links_settlement
+                    ON reimbursement_links(settlement_transaction_id)
+                    WHERE deleted_at IS NULL;
+
+                CREATE TABLE salary_profiles (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    payday_day INTEGER NOT NULL CHECK (payday_day BETWEEN 1 AND 28),
+                    salary_account_id TEXT NOT NULL REFERENCES accounts(id),
+                    housing_fund_account_id TEXT NULL REFERENCES accounts(id),
+                    base_salary_minor INTEGER NOT NULL DEFAULT 0 CHECK (base_salary_minor >= 0),
+                    fixed_allowance_minor INTEGER NOT NULL DEFAULT 0 CHECK (fixed_allowance_minor >= 0),
+                    pension_personal_minor INTEGER NOT NULL DEFAULT 0 CHECK (pension_personal_minor >= 0),
+                    medical_personal_minor INTEGER NOT NULL DEFAULT 0 CHECK (medical_personal_minor >= 0),
+                    unemployment_personal_minor INTEGER NOT NULL DEFAULT 0 CHECK (unemployment_personal_minor >= 0),
+                    other_social_security_minor INTEGER NOT NULL DEFAULT 0 CHECK (other_social_security_minor >= 0),
+                    housing_fund_personal_minor INTEGER NOT NULL DEFAULT 0 CHECK (housing_fund_personal_minor >= 0),
+                    housing_fund_company_minor INTEGER NOT NULL DEFAULT 0 CHECK (housing_fund_company_minor >= 0),
+                    estimated_tax_minor INTEGER NOT NULL DEFAULT 0 CHECK (estimated_tax_minor >= 0),
+                    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL
+                );
+
+                CREATE TABLE salary_records (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    profile_id TEXT NULL REFERENCES salary_profiles(id),
+                    year_month TEXT NOT NULL,
+                    pay_date_ms INTEGER NOT NULL,
+                    salary_account_id TEXT NOT NULL REFERENCES accounts(id),
+                    housing_fund_account_id TEXT NULL REFERENCES accounts(id),
+                    base_salary_minor INTEGER NOT NULL DEFAULT 0 CHECK (base_salary_minor >= 0),
+                    bonus_minor INTEGER NOT NULL DEFAULT 0 CHECK (bonus_minor >= 0),
+                    allowance_minor INTEGER NOT NULL DEFAULT 0 CHECK (allowance_minor >= 0),
+                    gross_minor INTEGER NOT NULL CHECK (gross_minor >= 0),
+                    tax_minor INTEGER NOT NULL DEFAULT 0 CHECK (tax_minor >= 0),
+                    social_security_minor INTEGER NOT NULL DEFAULT 0 CHECK (social_security_minor >= 0),
+                    social_security_json TEXT NULL,
+                    housing_fund_personal_minor INTEGER NOT NULL DEFAULT 0 CHECK (housing_fund_personal_minor >= 0),
+                    housing_fund_company_minor INTEGER NOT NULL DEFAULT 0 CHECK (housing_fund_company_minor >= 0),
+                    other_deduction_minor INTEGER NOT NULL DEFAULT 0 CHECK (other_deduction_minor >= 0),
+                    net_pay_minor INTEGER NOT NULL CHECK (net_pay_minor >= 0),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL
+                );
+
+                CREATE UNIQUE INDEX idx_salary_records_ledger_month_active
+                    ON salary_records(ledger_id, year_month)
+                    WHERE deleted_at IS NULL;
+
+                CREATE TABLE budgets (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    category_id TEXT NULL REFERENCES categories(id),
+                    period TEXT NOT NULL CHECK (period IN ('monthly', 'yearly')),
+                    year_month TEXT NOT NULL,
+                    limit_minor INTEGER NOT NULL CHECK (limit_minor >= 0),
+                    created_by TEXT NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    sync_version INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE UNIQUE INDEX idx_budgets_total_unique_active
+                    ON budgets(ledger_id, period, year_month)
+                    WHERE category_id IS NULL AND deleted_at IS NULL;
+
+                CREATE UNIQUE INDEX idx_budgets_category_unique_active
+                    ON budgets(ledger_id, category_id, period, year_month)
+                    WHERE category_id IS NOT NULL AND deleted_at IS NULL;
+
+                CREATE TABLE recurring_rules (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    title TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('expense', 'income', 'transfer', 'salary_credit')),
+                    frequency TEXT NOT NULL CHECK (frequency IN ('daily', 'weekly', 'monthly', 'yearly')),
+                    interval_count INTEGER NOT NULL DEFAULT 1 CHECK (interval_count >= 1),
+                    next_due_at INTEGER NOT NULL,
+                    amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    account_id TEXT NOT NULL REFERENCES accounts(id),
+                    counterparty_account_id TEXT NULL REFERENCES accounts(id),
+                    category_id TEXT NULL REFERENCES categories(id),
+                    auto_post INTEGER NOT NULL DEFAULT 0 CHECK (auto_post IN (0, 1)),
+                    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+                    note TEXT NULL,
+                    created_by TEXT NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    sync_version INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE import_batches (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    source_platform TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    period_start_ms INTEGER NULL,
+                    period_end_ms INTEGER NULL,
+                    imported_count INTEGER NOT NULL DEFAULT 0,
+                    skipped_duplicate_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL CHECK (status IN ('completed', 'reverted', 'failed')),
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE merchant_category_rules (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    pattern TEXT NOT NULL,
+                    match_type TEXT NOT NULL CHECK (match_type IN ('contains', 'regex', 'exact')),
+                    target_category_id TEXT NOT NULL REFERENCES categories(id),
+                    default_account_id TEXT NULL REFERENCES accounts(id),
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    manual_weight INTEGER NOT NULL DEFAULT 1,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL
+                );
+
+                CREATE TABLE sync_outbox (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    entity_type TEXT NOT NULL CHECK (entity_type IN (
+                        'ledger', 'ledger_member', 'account', 'category',
+                        'transaction', 'transaction_split', 'reimbursement_link',
+                        'budget', 'recurring_rule'
+                    )),
+                    entity_id TEXT NOT NULL,
+                    operation TEXT NOT NULL CHECK (operation IN ('insert', 'update', 'delete', 'upsert')),
+                    payload_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NULL,
+                    synced_at INTEGER NULL
+                );
+
+                CREATE INDEX idx_sync_outbox_pending
+                    ON sync_outbox(ledger_id, synced_at, created_at);
+
+                CREATE TABLE sync_cursors (
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    adapter_id TEXT NOT NULL,
+                    cursor TEXT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (ledger_id, adapter_id)
+                );
+
+                CREATE TABLE sync_conflicts (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    entity_type TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    winning_updated_at INTEGER NOT NULL,
+                    winning_updated_by TEXT NOT NULL,
+                    discarded_payload_json TEXT NOT NULL,
+                    resolved INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
+                    created_at INTEGER NOT NULL
+                );
+                """)
+        }
+
+        return migrator
+    }
+}
