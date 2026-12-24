@@ -312,16 +312,20 @@ private func makeWorkTestContext() throws -> (
     )
     #expect(profile.payMode == .hourly)
 
-    // Now add an active log: payMode and currencyCode become immutable.
+    // Now add an active mixed regular + overtime log: payMode and currencyCode become immutable.
     let activeLog = try env.workRepo.upsertLog(
         UpsertWorkLogInput(
             profileID: profile.id,
             workDate: "2026-12-02",
-            regularMinutes: 480
+            regularMinutes: 480,
+            overtimeMinutes: 60,
+            overtimeMultiplierBps: 150
         )
     )
     let originalSnapshotEarned = activeLog.computedEarnedMinor
-    #expect(originalSnapshotEarned == 80_000)
+    #expect(originalSnapshotEarned == 95_000)
+    let summaryBeforeRateChange = try env.workRepo.monthlySummary(profileID: profile.id, year: 2026, month: 12)
+    #expect(summaryBeforeRateChange.totalOvertimeEarnedMinor == 15_000)
 
     #expect(throws: WorkLogRepositoryError.cannotChangePayModeWithLogs(profile.id)) {
         _ = try env.workRepo.updateProfile(
@@ -361,6 +365,25 @@ private func makeWorkTestContext() throws -> (
     let logsAfterRaise = try env.workRepo.listLogs(profileID: profile.id)
     #expect(logsAfterRaise.count == 1)
     #expect(logsAfterRaise[0].computedEarnedMinor == originalSnapshotEarned)
+    let summaryAfterRaise = try env.workRepo.monthlySummary(profileID: profile.id, year: 2026, month: 12)
+    #expect(summaryAfterRaise.totalOvertimeEarnedMinor == 15_000)
+    #expect(summaryAfterRaise.totalEarnedMinor == originalSnapshotEarned)
+
+    // Lowering the hourly rate also keeps historical overtime share unchanged.
+    profile = try env.workRepo.updateProfile(
+        UpdateWorkProfileInput(
+            id: profile.id,
+            name: "降薪兼职",
+            payMode: .hourly,
+            currencyCode: "USD",
+            hourlyRateMinor: 5_000,
+            defaultOvertimeMultiplierBps: 200,
+            defaultAccountID: usdAccount.id
+        )
+    )
+    let summaryAfterCut = try env.workRepo.monthlySummary(profileID: profile.id, year: 2026, month: 12)
+    #expect(summaryAfterCut.totalOvertimeEarnedMinor == 15_000)
+    #expect(summaryAfterCut.totalEarnedMinor == originalSnapshotEarned)
 
     // setProfileActive & softDeleteProfile
     profile = try env.workRepo.setProfileActive(id: profile.id, isActive: false)

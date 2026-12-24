@@ -443,17 +443,16 @@ public struct WorkLogRepository: Sendable {
                 case .monthly:
                     totalOvertimeEarnedMinor = try Self.checkedAdd(totalOvertimeEarnedMinor, log.computedEarnedMinor)
                 case .hourly:
-                    if let rate = profile.hourlyRateMinor,
-                       log.overtimeMinutes > 0,
-                       log.overtimeMultiplierBps > 0 {
-                        let otEarned = try Self.roundedMinorUnits(
-                            Decimal(rate) * Decimal(log.overtimeMinutes) * Decimal(log.overtimeMultiplierBps)
-                                / Self.hourlyBpsDivisor
+                    if log.overtimeMinutes > 0,
+                       log.overtimeMultiplierBps > 0,
+                       log.computedEarnedMinor > 0 {
+                        // Derive overtime share from the immutable earned snapshot so later rate changes never skew history.
+                        let weightedOT = Decimal(log.overtimeMinutes) * Decimal(log.overtimeMultiplierBps)
+                        let weightedTotal = Decimal(log.regularMinutes) * Self.bpsScale + weightedOT
+                        let otShare = try Self.roundedMinorUnits(
+                            Decimal(log.computedEarnedMinor) * weightedOT / weightedTotal
                         )
-                        totalOvertimeEarnedMinor = try Self.checkedAdd(
-                            totalOvertimeEarnedMinor,
-                            min(log.computedEarnedMinor, otEarned)
-                        )
+                        totalOvertimeEarnedMinor = try Self.checkedAdd(totalOvertimeEarnedMinor, otShare)
                     }
                     if log.settledTransactionID != nil {
                         settledEarnedMinor = try Self.checkedAdd(settledEarnedMinor, log.computedEarnedMinor)
