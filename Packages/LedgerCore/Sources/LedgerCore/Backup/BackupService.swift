@@ -180,7 +180,14 @@ public enum BackupService {
 
             try db.backupSQLite(to: sqliteURL)
 
-            let (payload, schemaVersion, ledgerCount, transactionCount) = try db.reader.read { rawDB in
+            // Read export payload, schema version, and counts from the frozen snapshot file
+            // so database.sqlite, export.json, and manifest.json never skew under concurrent writes.
+            var snapshotReadConfig = Configuration()
+            snapshotReadConfig.readonly = true
+            let snapshotQueue = try DatabaseQueue(path: sqliteURL.path, configuration: snapshotReadConfig)
+            defer { try? snapshotQueue.close() }
+
+            let (payload, schemaVersion, ledgerCount, transactionCount) = try snapshotQueue.read { rawDB in
                 let payload = try SnapshotExportPayload(
                     ledgers: Ledger.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
                     members: LedgerMember.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
@@ -199,6 +206,7 @@ public enum BackupService {
                 let transactionCount = try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM transactions WHERE deleted_at IS NULL") ?? 0
                 return (payload, schemaVersion, ledgerCount, transactionCount)
             }
+            try snapshotQueue.close()
 
             let jsonData = try prettySortedJSONData(for: payload)
             try jsonData.write(to: jsonURL, options: .atomic)
@@ -234,88 +242,86 @@ public enum BackupService {
 
     public static func verifyBackup(at bundleURL: URL) throws -> BackupManifest {
         let fm = FileManager.default
-        var isBundleDir: ObjCBool = false
-        guard fm.fileExists(atPath: bundleURL.path, isDirectory: &isBundleDir), isBundleDir.boolValue else {
-            throw BackupError.missingPayload
+        let (manifest, sqliteURL, jsonURL) = try loadAndValidateManifest(at: bundleURL, fileManager: fm)
+
+        let tempURL = fm.temporaryDirectory.appendingPathComponent(".verify-\(UUID().uuidString).sqlite")
+        defer {
+            try? fm.removeItem(at: tempURL)
+            try? DatabaseManager.removeSQLiteSidecars(for: tempURL, fileManager: fm)
         }
 
-        let manifestURL = bundleURL.appendingPathComponent(manifestFileName)
-        let sqliteURL = bundleURL.appendingPathComponent(sqliteFileName)
-        let jsonURL = bundleURL.appendingPathComponent(jsonFileName)
-        guard isRegularFile(at: manifestURL, fileManager: fm),
-              isRegularFile(at: sqliteURL, fileManager: fm),
-              isRegularFile(at: jsonURL, fileManager: fm) else {
-            throw BackupError.missingPayload
-        }
-
-        let manifestData: Data
         do {
-            manifestData = try Data(contentsOf: manifestURL)
+            try fm.copyItem(at: sqliteURL, to: tempURL)
         } catch {
             throw BackupError.ioFailure(error.localizedDescription)
         }
 
-        let manifest: BackupManifest
-        do {
-            manifest = try JSONDecoder().decode(BackupManifest.self, from: manifestData)
-        } catch {
-            throw BackupError.invalidManifest
-        }
-
-        guard manifest.formatVersion == BackupManifest.currentFormatVersion else {
-            throw BackupError.incompatibleFormatVersion
-        }
-
-        let actualSQLiteSHA256: String
-        let actualJSONSHA256: String
-        do {
-            actualSQLiteSHA256 = try sha256Hex(of: sqliteURL)
-            actualJSONSHA256 = try sha256Hex(of: jsonURL)
-        } catch {
-            throw BackupError.ioFailure(error.localizedDescription)
-        }
-        guard actualSQLiteSHA256 == manifest.sqliteSHA256,
-              actualJSONSHA256 == manifest.jsonSHA256 else {
-            throw BackupError.checksumMismatch
-        }
-
-        try verifySQLiteIntegrity(at: sqliteURL, fileManager: fm)
+        try verifyChecksumsAndSQLite(
+            manifest: manifest,
+            stagedSQLiteURL: tempURL,
+            jsonURL: jsonURL
+        )
         return manifest
     }
 
-    /// Verifies the backup bundle completely before touching `liveDatabaseURL` or `backupsDirectory`.
-    /// Callers must close any active `DatabaseManager` pointing at `liveDatabaseURL` before restoring.
+    /// Stages the candidate SQLite once, verifies manifest/SHA-256/integrity against that exact staged file,
+    /// then swaps it into `liveDatabaseURL`. Callers must close any active `DatabaseManager` first.
     public static func restoreBackup(
         from bundleURL: URL,
         to liveDatabaseURL: URL,
         backupsDirectory: URL
     ) throws -> BackupManifest {
-        let manifest = try verifyBackup(at: bundleURL)
         let fm = FileManager.default
-        let sourceSQLiteURL = bundleURL.appendingPathComponent(sqliteFileName)
+        let (manifest, sourceSQLiteURL, jsonURL) = try loadAndValidateManifest(at: bundleURL, fileManager: fm)
         let liveParentDir = liveDatabaseURL.deletingLastPathComponent()
+
+        let tempCandidateURL = liveParentDir.appendingPathComponent(".restore-\(UUID().uuidString).tmp.sqlite")
+        defer {
+            try? fm.removeItem(at: tempCandidateURL)
+            try? DatabaseManager.removeSQLiteSidecars(for: tempCandidateURL, fileManager: fm)
+        }
 
         do {
             try fm.createDirectory(at: liveParentDir, withIntermediateDirectories: true)
+            try fm.copyItem(at: sourceSQLiteURL, to: tempCandidateURL)
+        } catch {
+            throw BackupError.ioFailure(error.localizedDescription)
+        }
 
+        // Verify the exact staged file we are about to swap in to eliminate verify-then-recopy TOCTOU.
+        try verifyChecksumsAndSQLite(
+            manifest: manifest,
+            stagedSQLiteURL: tempCandidateURL,
+            jsonURL: jsonURL
+        )
+
+        do {
             if fm.fileExists(atPath: liveDatabaseURL.path) {
                 try fm.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
+                let timestamp = timestampString(Date())
+                let shortID = String(UUID().uuidString.prefix(8))
                 let safetyURL = backupsDirectory.appendingPathComponent(
-                    "\(preRestorePrefix)\(timestampString(Date()))-\(String(UUID().uuidString.prefix(8))).sqlite"
+                    "\(preRestorePrefix)\(timestamp)-\(shortID).sqlite"
                 )
-                let sourceQueue = try DatabaseQueue(path: liveDatabaseURL.path)
-                defer { try? sourceQueue.close() }
-                try DatabaseManager.backup(sourceQueue, to: safetyURL)
-                try sourceQueue.close()
+                let rawSafetyURL = backupsDirectory.appendingPathComponent(
+                    "\(preRestorePrefix)corrupt-\(timestamp)-\(shortID).sqlite"
+                )
+                // Capture raw bytes + sidecars BEFORE opening SQLite, because SQLite truncates
+                // corrupt -wal files and creates -shm on open/close.
+                try copyRawSQLiteWithSidecars(from: liveDatabaseURL, to: rawSafetyURL, fileManager: fm)
+                do {
+                    let sourceQueue = try DatabaseQueue(path: liveDatabaseURL.path)
+                    defer { try? sourceQueue.close() }
+                    try DatabaseManager.backup(sourceQueue, to: safetyURL)
+                    try sourceQueue.close()
+                    try fm.removeItem(at: rawSafetyURL)
+                    try DatabaseManager.removeSQLiteSidecars(for: rawSafetyURL, fileManager: fm)
+                } catch {
+                    try? fm.removeItem(at: safetyURL)
+                    try? DatabaseManager.removeSQLiteSidecars(for: safetyURL, fileManager: fm)
+                }
             }
 
-            let tempCandidateURL = liveParentDir.appendingPathComponent(".restore-\(UUID().uuidString).tmp.sqlite")
-            defer {
-                try? fm.removeItem(at: tempCandidateURL)
-                try? DatabaseManager.removeSQLiteSidecars(for: tempCandidateURL, fileManager: fm)
-            }
-
-            try fm.copyItem(at: sourceSQLiteURL, to: tempCandidateURL)
             if fm.fileExists(atPath: liveDatabaseURL.path) {
                 _ = try fm.replaceItemAt(liveDatabaseURL, withItemAt: tempCandidateURL)
             } else {
@@ -515,23 +521,66 @@ public enum BackupService {
 
     // MARK: - Helpers
 
-    private static func verifySQLiteIntegrity(at sqliteURL: URL, fileManager: FileManager) throws {
-        let tempURL = fileManager.temporaryDirectory.appendingPathComponent(".verify-\(UUID().uuidString).sqlite")
-        defer {
-            try? fileManager.removeItem(at: tempURL)
-            try? DatabaseManager.removeSQLiteSidecars(for: tempURL, fileManager: fileManager)
+    private static func loadAndValidateManifest(
+        at bundleURL: URL,
+        fileManager: FileManager
+    ) throws -> (manifest: BackupManifest, sqliteURL: URL, jsonURL: URL) {
+        var isBundleDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: bundleURL.path, isDirectory: &isBundleDir), isBundleDir.boolValue else {
+            throw BackupError.missingPayload
         }
 
+        let manifestURL = bundleURL.appendingPathComponent(manifestFileName)
+        let sqliteURL = bundleURL.appendingPathComponent(sqliteFileName)
+        let jsonURL = bundleURL.appendingPathComponent(jsonFileName)
+        guard isRegularFile(at: manifestURL, fileManager: fileManager),
+              isRegularFile(at: sqliteURL, fileManager: fileManager),
+              isRegularFile(at: jsonURL, fileManager: fileManager) else {
+            throw BackupError.missingPayload
+        }
+
+        let manifestData: Data
         do {
-            try fileManager.copyItem(at: sqliteURL, to: tempURL)
+            manifestData = try Data(contentsOf: manifestURL)
         } catch {
             throw BackupError.ioFailure(error.localizedDescription)
+        }
+
+        let manifest: BackupManifest
+        do {
+            manifest = try JSONDecoder().decode(BackupManifest.self, from: manifestData)
+        } catch {
+            throw BackupError.invalidManifest
+        }
+
+        guard manifest.formatVersion == BackupManifest.currentFormatVersion else {
+            throw BackupError.incompatibleFormatVersion
+        }
+        return (manifest, sqliteURL, jsonURL)
+    }
+
+    private static func verifyChecksumsAndSQLite(
+        manifest: BackupManifest,
+        stagedSQLiteURL: URL,
+        jsonURL: URL
+    ) throws {
+        let actualSQLiteSHA256: String
+        let actualJSONSHA256: String
+        do {
+            actualSQLiteSHA256 = try sha256Hex(of: stagedSQLiteURL)
+            actualJSONSHA256 = try sha256Hex(of: jsonURL)
+        } catch {
+            throw BackupError.ioFailure(error.localizedDescription)
+        }
+        guard actualSQLiteSHA256 == manifest.sqliteSHA256,
+              actualJSONSHA256 == manifest.jsonSHA256 else {
+            throw BackupError.checksumMismatch
         }
 
         var config = Configuration()
         config.readonly = true
         do {
-            let queue = try DatabaseQueue(path: tempURL.path, configuration: config)
+            let queue = try DatabaseQueue(path: stagedSQLiteURL.path, configuration: config)
             defer { try? queue.close() }
 
             let (integrityResults, tables) = try queue.read { db in
@@ -543,10 +592,25 @@ public enum BackupService {
                   coreTables.allSatisfy({ tables.contains($0) }) else {
                 throw BackupError.corruptSQLite
             }
+            try queue.close()
         } catch let error as BackupError {
             throw error
         } catch {
             throw BackupError.corruptSQLite
+        }
+    }
+
+    private static func copyRawSQLiteWithSidecars(
+        from sourceURL: URL,
+        to destinationURL: URL,
+        fileManager: FileManager
+    ) throws {
+        try fileManager.copyItem(at: sourceURL, to: destinationURL)
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecarSourcePath = sourceURL.path + suffix
+            guard fileManager.fileExists(atPath: sidecarSourcePath) else { continue }
+            let sidecarDestURL = URL(fileURLWithPath: destinationURL.path + suffix)
+            try fileManager.copyItem(at: URL(fileURLWithPath: sidecarSourcePath), to: sidecarDestURL)
         }
     }
 

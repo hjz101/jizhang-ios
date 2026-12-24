@@ -588,3 +588,59 @@ import Testing
     let pullResult = try await adapter.pull(ledgerID: ledgerID, since: "cursor-1")
     #expect(pullResult == SyncPullResult(remoteChanges: [], nextCursor: nil))
 }
+
+@Test func restoreRecoversOverCorruptLiveDBAndPreservesForensicCopy() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let liveDBURL = dir.appendingPathComponent("live.sqlite")
+    let backupsDir = dir.appendingPathComponent("Backups")
+    let safetyDir = dir.appendingPathComponent("Safety")
+
+    var db = try DatabaseManager(path: liveDBURL.path, backupsDirectory: nil)
+    let ctx = try db.bootstrapDefaultPersonalLedger(localUserID: UUID())
+    let accountRepo = AccountRepository(database: db)
+    let cash = try accountRepo.createAccount(
+        CreateAccountInput(
+            ledgerID: ctx.ledgerID,
+            name: "应急现金",
+            type: .cash,
+            initialBalanceMinor: 88_800,
+            actorID: ctx.userID
+        )
+    )
+    let validBundle = try BackupService.createSnapshot(db: db, destinationFolder: backupsDir)
+    try db.writer.close()
+
+    // Overwrite live DB with garbage bytes and attach a stale WAL sidecar to simulate severe corruption.
+    let garbageBytes = Data((0..<256).map { UInt8(($0 * 37) & 0xFF) })
+    let staleWALBytes = Data("corrupt-wal-forensics".utf8)
+    try garbageBytes.write(to: liveDBURL, options: .atomic)
+    let liveWALURL = URL(fileURLWithPath: liveDBURL.path + "-wal")
+    try staleWALBytes.write(to: liveWALURL, options: .atomic)
+
+    let restoredManifest = try BackupService.restoreBackup(
+        from: validBundle,
+        to: liveDBURL,
+        backupsDirectory: safetyDir
+    )
+    #expect(restoredManifest.ledgerCount == 1)
+    #expect(!FileManager.default.fileExists(atPath: liveWALURL.path))
+
+    let safetyFiles = try FileManager.default.contentsOfDirectory(
+        at: safetyDir,
+        includingPropertiesForKeys: nil
+    )
+    let rawSQLiteSafety = try #require(
+        safetyFiles.first { $0.lastPathComponent.hasPrefix("pre-restore-corrupt-") && $0.pathExtension == "sqlite" }
+    )
+    let rawWALSafety = URL(fileURLWithPath: rawSQLiteSafety.path + "-wal")
+    #expect(try Data(contentsOf: rawSQLiteSafety) == garbageBytes)
+    #expect(try Data(contentsOf: rawWALSafety) == staleWALBytes)
+
+    db = try DatabaseManager(path: liveDBURL.path, backupsDirectory: nil)
+    let restoredBalances = try AccountRepository(database: db).listAccountBalances(ledgerID: ctx.ledgerID)
+    let restoredCash = try #require(restoredBalances.first { $0.account.id == cash.id })
+    #expect(restoredCash.balanceMinor == 88_800)
+}
