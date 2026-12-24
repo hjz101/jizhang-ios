@@ -777,6 +777,46 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        // Local-only Phase 2 tables; intentionally excluded from SyncableEntityType / sync_outbox.
+        migrator.registerMigration("v3_phase2_inbox_and_column_templates") { db in
+            try db.execute(sql: """
+                CREATE TABLE pending_inbox_items (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    source TEXT NOT NULL CHECK (source IN (
+                        'apple_pay', 'bank_sms', 'screenshot_ocr', 'natural_language', 'shortcut'
+                    )),
+                    kind TEXT NOT NULL CHECK (kind IN ('expense', 'income', 'transfer', 'refund')),
+                    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    occurred_at INTEGER NOT NULL,
+                    account_id TEXT NULL REFERENCES accounts(id),
+                    counterparty_account_id TEXT NULL REFERENCES accounts(id),
+                    category_id TEXT NULL REFERENCES categories(id),
+                    merchant TEXT NULL,
+                    note TEXT NULL,
+                    raw_text TEXT NOT NULL,
+                    confidence INTEGER NOT NULL DEFAULT 50 CHECK (confidence BETWEEN 0 AND 100),
+                    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'dismissed')),
+                    confirmed_transaction_id TEXT NULL REFERENCES transactions(id),
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_pending_inbox_ledger_status
+                    ON pending_inbox_items(ledger_id, status, created_at);
+
+                CREATE TABLE bank_mapping_templates (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    file_format TEXT NOT NULL CHECK (file_format IN ('csv', 'xlsx')),
+                    mapping_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                """)
+        }
+
         return migrator
     }
 }

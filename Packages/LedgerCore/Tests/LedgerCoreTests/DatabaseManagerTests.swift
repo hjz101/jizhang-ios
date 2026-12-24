@@ -377,7 +377,11 @@ import Testing
     let upgradedMigrations = try upgraded.reader.read { db in
         try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
     }
-    #expect(upgradedMigrations == ["v1_initial_schema", "v2_external_unique_per_ledger"])
+    #expect(upgradedMigrations == [
+        "v1_initial_schema",
+        "v2_external_unique_per_ledger",
+        "v3_phase2_inbox_and_column_templates"
+    ])
 
     let indexSQL = try upgraded.reader.read { db in
         try String.fetchOne(
@@ -387,7 +391,7 @@ import Testing
     }
     #expect(indexSQL?.contains("ledger_id") == true)
 
-    // Reopening at v2 must not create another snapshot.
+    // Reopening at the latest schema version must not create another snapshot.
     _ = try DatabaseManager(path: dbURL.path, backupsDirectory: backupDir)
     let snapshotsAfterReopen = try FileManager.default.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: nil)
     #expect(snapshotsAfterReopen.count == 1)
