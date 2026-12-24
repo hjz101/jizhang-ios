@@ -264,7 +264,7 @@ public final class DatabaseManager: Sendable {
         try prunePreMigrationSnapshots(in: backupsDirectory, keepNewest: maxPreMigrationSnapshots)
     }
 
-    private static func backup(_ writer: any DatabaseWriter, to destinationURL: URL) throws {
+    static func backup(_ writer: any DatabaseWriter, to destinationURL: URL) throws {
         let fm = FileManager.default
         let parentDir = destinationURL.deletingLastPathComponent()
         try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
@@ -277,6 +277,10 @@ public final class DatabaseManager: Sendable {
 
         let destQueue = try DatabaseQueue(path: tempURL.path)
         try writer.backup(to: destQueue)
+        // Clear WAL header flag copied from DatabasePool so standalone backups open cleanly with readonly=true and no -shm sidecar.
+        try destQueue.writeWithoutTransaction { db in
+            try db.execute(sql: "PRAGMA journal_mode = DELETE")
+        }
         try destQueue.close()
 
         if fm.fileExists(atPath: destinationURL.path) {
@@ -288,7 +292,7 @@ public final class DatabaseManager: Sendable {
         try removeSQLiteSidecars(for: destinationURL, fileManager: fm)
     }
 
-    private static func removeSQLiteSidecars(for databaseURL: URL, fileManager: FileManager) throws {
+    static func removeSQLiteSidecars(for databaseURL: URL, fileManager: FileManager) throws {
         for suffix in ["-wal", "-shm", "-journal"] {
             let sidecarPath = databaseURL.path + suffix
             guard fileManager.fileExists(atPath: sidecarPath) else { continue }

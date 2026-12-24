@@ -4,7 +4,7 @@ import GRDB
 /// Compile-time allowlist of ledger-scoped entities permitted in `sync_outbox`.
 /// Private/device-local tables (`salary_profiles`, `salary_records`, `import_batches`,
 /// `merchant_category_rules`, `sync_cursors`, `sync_conflicts`) are intentionally excluded.
-public enum SyncableEntityType: String, Sendable, CaseIterable {
+public enum SyncableEntityType: String, Codable, Sendable, CaseIterable {
     case ledger
     case ledgerMember = "ledger_member"
     case account
@@ -16,7 +16,7 @@ public enum SyncableEntityType: String, Sendable, CaseIterable {
     case recurringRule = "recurring_rule"
 }
 
-public enum SyncOperation: String, Sendable {
+public enum SyncOperation: String, Codable, Sendable {
     case insert
     case update
     case delete
