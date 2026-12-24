@@ -119,6 +119,31 @@ public struct BudgetRepository: Sendable {
         }
     }
 
+    public func deleteBudget(id: UUID, actorID: UUID) throws {
+        try database.writer.write { db in
+            guard var budget = try Budget
+                .filter(Column("id") == id.uuidString && Column("deleted_at") == nil)
+                .fetchOne(db) else {
+                throw BudgetRepositoryError.budgetNotFound(id)
+            }
+            let nowMs = currentTimestampMs()
+            budget.deletedAt = nowMs
+            budget.updatedBy = actorID
+            budget.updatedAt = nowMs
+            budget.syncVersion += 1
+            try budget.update(db)
+            try SyncOutboxWriter.record(
+                db,
+                entityType: .budget,
+                entityID: budget.id,
+                ledgerID: budget.ledgerID,
+                operation: .delete,
+                payloadJSON: encodeSyncPayload(budget),
+                nowMs: nowMs
+            )
+        }
+    }
+
     public func listBudgets(ledgerID: UUID, yearMonth: String) throws -> [Budget] {
         try database.reader.read { db in
             try Budget

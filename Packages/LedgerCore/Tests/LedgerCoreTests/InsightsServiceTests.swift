@@ -578,3 +578,41 @@ private func makeInsightsTestEnv() throws -> InsightsTestEnv {
     #expect((breakdown.first { $0.categoryID == env.hotelCategory.id }?.netAmountMinor ?? 0) == 0)
     #expect(breakdown.first { $0.categoryID == env.diningCategory.id }?.netAmountMinor == 20_000)
 }
+
+@Test func deleteBudgetSoftDeletesAndEmitsOutbox() throws {
+    let env = try makeInsightsTestEnv()
+    let nowMs = utcMs(year: 2026, month: 4, day: 1)
+    let budget = Budget(
+        ledgerID: env.ctx.ledgerID,
+        categoryID: env.diningCategory.id,
+        period: .monthly,
+        yearMonth: "2026-04",
+        limitMinor: 150_000,
+        createdBy: env.ctx.userID,
+        updatedBy: env.ctx.userID,
+        createdAt: nowMs,
+        updatedAt: nowMs
+    )
+    try env.budgetRepo.upsertBudget(budget, actorID: env.ctx.userID)
+    try env.budgetRepo.deleteBudget(id: budget.id, actorID: env.ctx.userID)
+
+    #expect(try env.budgetRepo.listBudgets(ledgerID: env.ctx.ledgerID, yearMonth: "2026-04").isEmpty)
+    #expect(throws: BudgetRepositoryError.budgetNotFound(budget.id)) {
+        try env.budgetRepo.deleteBudget(id: budget.id, actorID: env.ctx.userID)
+    }
+
+    let row = try env.db.reader.read { db in
+        try Budget.fetchOne(db, key: budget.id.uuidString)
+    }
+    #expect(row?.deletedAt != nil)
+    #expect(row?.syncVersion == 1)
+
+    let ops = try env.db.reader.read { db in
+        try String.fetchAll(
+            db,
+            sql: "SELECT operation FROM sync_outbox WHERE entity_type = 'budget' AND entity_id = ? ORDER BY rowid ASC",
+            arguments: [budget.id.uuidString]
+        )
+    }
+    #expect(ops == ["insert", "delete"])
+}

@@ -1110,3 +1110,446 @@ private func balanceMap(_ env: TestEnv, asOfMs: Int64? = nil) throws -> [UUID: I
     #expect(allExpenses.map(\.id) == [newest.id, middle.id, oldest.id])
     #expect(try env.txRepo.fetchRecentExpenses(ledgerID: env.ctx.ledgerID, limit: 0).isEmpty)
 }
+
+@Test func updateTransactionEditsUnreferencedExpenseRewritesSplitsAndProtectsReferencedExpense() throws {
+    let env = try makeTestEnv()
+    let t0: Int64 = 1_700_000_000_000
+
+    let original = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: env.diningCategory.id,
+            amountMinor: 10_000,
+            reimbursableMinor: 0,
+            occurredAtMs: t0,
+            merchant: "旧商户",
+            note: "旧备注",
+            actorID: env.ctx.userID
+        )
+    )
+
+    // Unreferenced expense can change amount, account, reimbursable, and become split atomically.
+    let editedSplit = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: original.id,
+            amountMinor: 25_000,
+            occurredAtMs: t0 + 1_000,
+            accountID: env.wallet.id,
+            categoryID: nil,
+            merchant: "新商户",
+            note: "拆单编辑",
+            reimbursableMinor: 15_000,
+            splits: [
+                SplitInput(categoryID: env.diningCategory.id, amountMinor: 15_000, reimbursableMinor: 15_000, note: "公费"),
+                SplitInput(categoryID: env.shoppingCategory.id, amountMinor: 10_000, reimbursableMinor: 0, note: "自费")
+            ],
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(editedSplit.transaction.amountMinor == 25_000)
+    #expect(editedSplit.transaction.accountID == env.wallet.id)
+    #expect(editedSplit.transaction.reimbursableMinor == 15_000)
+    #expect(editedSplit.transaction.reimbursementStatus == .pending)
+    #expect(editedSplit.transaction.isSplit == true)
+    #expect(editedSplit.transaction.syncVersion == 1)
+    #expect(editedSplit.splits.count == 2)
+    #expect(try balanceMap(env)[env.debit.id] == 1_000_000)
+    #expect(try balanceMap(env)[env.wallet.id] == 25_000)
+    #expect(try balanceMap(env)[env.ctx.receivableAccountID] == 15_000)
+
+    // Rewriting splits soft-deletes old splits and inserts new splits.
+    let oldSplitIDs = Set(editedSplit.splits.map(\.id))
+    let rewritten = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: original.id,
+            amountMinor: 20_000,
+            occurredAtMs: t0 + 2_000,
+            accountID: env.wallet.id,
+            merchant: "再编辑",
+            note: "重写拆单",
+            reimbursableMinor: 10_000,
+            splits: [
+                SplitInput(categoryID: env.diningCategory.id, amountMinor: 10_000, reimbursableMinor: 10_000, note: "新公费"),
+                SplitInput(categoryID: env.shoppingCategory.id, amountMinor: 10_000, reimbursableMinor: 0, note: "新自费")
+            ],
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(rewritten.splits.count == 2)
+    #expect(Set(rewritten.splits.map(\.id)).isDisjoint(with: oldSplitIDs))
+    let deletedOldSplits = try env.db.reader.read { db in
+        try TransactionSplit
+            .filter(oldSplitIDs.map(\.uuidString).contains(Column("id")) && Column("deleted_at") != nil)
+            .fetchCount(db)
+    }
+    #expect(deletedOldSplits == 2)
+
+    // Once a refund references the expense, financial fields are locked while metadata remains editable.
+    _ = try env.txRepo.createRefund(
+        CreateRefundInput(
+            parentTransactionID: original.id,
+            accountID: env.wallet.id,
+            amountMinor: 5_000,
+            occurredAtMs: t0 + 3_000,
+            actorID: env.ctx.userID
+        )
+    )
+    let splitInputs = rewritten.splits.map {
+        SplitInput(categoryID: $0.categoryID, amountMinor: $0.amountMinor, reimbursableMinor: $0.reimbursableMinor, note: $0.note)
+    }
+    #expect(throws: TransactionValidationError.cannotModifyAmountsOnReferencedExpense(original.id)) {
+        _ = try env.txRepo.updateTransaction(
+            UpdateTransactionInput(
+                transactionID: original.id,
+                amountMinor: 21_000,
+                occurredAtMs: t0 + 2_000,
+                accountID: env.wallet.id,
+                reimbursableMinor: 10_000,
+                splits: splitInputs,
+                actorID: env.ctx.userID
+            )
+        )
+    }
+    #expect(throws: TransactionValidationError.cannotModifyAmountsOnReferencedExpense(original.id)) {
+        _ = try env.txRepo.updateTransaction(
+            UpdateTransactionInput(
+                transactionID: original.id,
+                amountMinor: 20_000,
+                occurredAtMs: t0 + 2_000,
+                accountID: env.debit.id,
+                reimbursableMinor: 10_000,
+                splits: splitInputs,
+                actorID: env.ctx.userID
+            )
+        )
+    }
+    let metadataEdited = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: original.id,
+            amountMinor: 20_000,
+            occurredAtMs: t0 + 2_500,
+            accountID: env.wallet.id,
+            merchant: "元数据更新",
+            note: "备注更新",
+            reimbursableMinor: 10_000,
+            splits: splitInputs,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(metadataEdited.transaction.merchant == "元数据更新")
+    #expect(metadataEdited.transaction.note == "备注更新")
+    #expect(metadataEdited.transaction.occurredAt == t0 + 2_500)
+}
+
+@Test func updateTransactionHandlesIncomeTransferRefundAdjustmentAndRejectsUnsupportedKinds() throws {
+    let env = try makeTestEnv()
+    let t0: Int64 = 1_700_000_000_000
+
+    let income = try env.txRepo.createIncome(
+        CreateIncomeInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: env.salaryCategory.id,
+            amountMinor: 50_000,
+            occurredAtMs: t0,
+            merchant: "公司",
+            actorID: env.ctx.userID
+        )
+    )
+    let editedIncome = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: income.id,
+            amountMinor: 60_000,
+            occurredAtMs: t0 + 100,
+            accountID: env.wallet.id,
+            categoryID: env.salaryCategory.id,
+            merchant: "兼职",
+            note: "调增",
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(editedIncome.transaction.amountMinor == 60_000)
+    #expect(editedIncome.transaction.accountID == env.wallet.id)
+
+    let transfer = try env.txRepo.createTransfer(
+        CreateTransferInput(
+            ledgerID: env.ctx.ledgerID,
+            fromAccountID: env.debit.id,
+            toAccountID: env.wallet.id,
+            amountMinor: 10_000,
+            feeMinor: 100,
+            occurredAtMs: t0,
+            actorID: env.ctx.userID
+        )
+    )
+    let editedTransfer = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: transfer.id,
+            amountMinor: 20_000,
+            feeMinor: 200,
+            occurredAtMs: t0 + 200,
+            accountID: env.wallet.id,
+            counterpartyAccountID: env.debit.id,
+            note: "反向转账",
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(editedTransfer.transaction.amountMinor == 20_000)
+    #expect(editedTransfer.transaction.feeMinor == 200)
+    #expect(editedTransfer.transaction.accountID == env.wallet.id)
+    #expect(editedTransfer.transaction.counterpartyAccountID == env.debit.id)
+
+    // Refund update checks over-refund cap and offset <= amountMinor.
+    let exp = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: env.diningCategory.id,
+            amountMinor: 10_000,
+            reimbursableMinor: 6_000,
+            occurredAtMs: t0,
+            actorID: env.ctx.userID
+        )
+    )
+    let refund = try env.txRepo.createRefund(
+        CreateRefundInput(
+            parentTransactionID: exp.id,
+            accountID: env.debit.id,
+            amountMinor: 5_000,
+            occurredAtMs: t0 + 100,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(throws: TransactionValidationError.overRefundRequiresConfirmation(
+        parentTransactionID: exp.id,
+        existingRefundMinor: 0,
+        requestedMinor: 12_000,
+        limitMinor: 10_000
+    )) {
+        _ = try env.txRepo.updateTransaction(
+            UpdateTransactionInput(
+                transactionID: refund.id,
+                amountMinor: 12_000,
+                occurredAtMs: t0 + 100,
+                accountID: env.debit.id,
+                actorID: env.ctx.userID
+            )
+        )
+    }
+    #expect(throws: TransactionValidationError.invalidReimbursableOffset(requestedMinor: 5_000, maxAllowedMinor: 4_000)) {
+        _ = try env.txRepo.updateTransaction(
+            UpdateTransactionInput(
+                transactionID: refund.id,
+                amountMinor: 4_000,
+                occurredAtMs: t0 + 100,
+                accountID: env.debit.id,
+                actorID: env.ctx.userID
+            )
+        )
+    }
+    let editedRefund = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: refund.id,
+            amountMinor: 8_000,
+            occurredAtMs: t0 + 300,
+            accountID: env.wallet.id,
+            note: "退回零钱",
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(editedRefund.transaction.amountMinor == 8_000)
+    #expect(editedRefund.transaction.accountID == env.wallet.id)
+
+    // Balance adjustment preserves signedDeltaMinor while editing occurredAtMs and note.
+    let delta = try env.accountRepo.recordBalanceAdjustment(
+        ledgerID: env.ctx.ledgerID,
+        accountID: env.debit.id,
+        targetBalanceMinor: 1_000_000,
+        subtype: .calibration,
+        occurredAtMs: t0 + 400,
+        note: "初始校准",
+        actorID: env.ctx.userID
+    )
+    let adj = try #require(env.txRepo.fetchLedgerTransactions(ledgerID: env.ctx.ledgerID, fromMs: nil, toMs: nil)
+        .first(where: { $0.transaction.kind == .balanceAdjustment }))
+    let editedAdj = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: adj.id,
+            amountMinor: 999_999,
+            occurredAtMs: t0 + 500,
+            accountID: env.wallet.id,
+            note: "校准备注",
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(editedAdj.transaction.signedDeltaMinor == delta)
+    #expect(editedAdj.transaction.accountID == env.debit.id)
+    #expect(editedAdj.transaction.occurredAt == t0 + 500)
+    #expect(editedAdj.transaction.note == "校准备注")
+
+    // Settlement and salaryCredit are rejected with unsupportedEditKind.
+    let exp2 = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            amountMinor: 5_000,
+            reimbursableMinor: 5_000,
+            occurredAtMs: t0,
+            actorID: env.ctx.userID
+        )
+    )
+    let settlement = try env.txRepo.settleReimbursements(
+        SettleReimbursementsInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            allocations: [ReimbursementAllocationInput(expenseID: exp2.id, settledMinor: 5_000)],
+            occurredAtMs: t0 + 600,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(throws: TransactionValidationError.unsupportedEditKind(.reimbursementSettlement)) {
+        _ = try env.txRepo.updateTransaction(
+            UpdateTransactionInput(
+                transactionID: settlement.id,
+                amountMinor: 5_000,
+                occurredAtMs: t0 + 600,
+                accountID: env.debit.id,
+                actorID: env.ctx.userID
+            )
+        )
+    }
+
+    let salaryRepo = SalaryRepository(database: env.db)
+    _ = try salaryRepo.recordSalarySlip(
+        RecordSalarySlipInput(
+            ledgerID: env.ctx.ledgerID,
+            yearMonth: "2026-04",
+            payDateMs: t0 + 700,
+            salaryAccountID: env.debit.id,
+            housingFundAccountID: nil,
+            baseSalaryMinor: 100_000,
+            actorID: env.ctx.userID
+        )
+    )
+    let salaryTx = try #require(env.txRepo.fetchLedgerTransactions(ledgerID: env.ctx.ledgerID, fromMs: nil, toMs: nil)
+        .first(where: { $0.transaction.kind == .salaryCredit }))
+    #expect(throws: TransactionValidationError.unsupportedEditKind(.salaryCredit)) {
+        _ = try env.txRepo.updateTransaction(
+            UpdateTransactionInput(
+                transactionID: salaryTx.id,
+                amountMinor: 100_000,
+                occurredAtMs: t0 + 700,
+                accountID: env.debit.id,
+                actorID: env.ctx.userID
+            )
+        )
+    }
+}
+
+@Test func searchTransactionsFiltersByQueryEscapingWildcardsCategoryAccountKindAndDates() throws {
+    let env = try makeTestEnv()
+    let t1: Int64 = 1_700_000_001_000
+    let t2: Int64 = 1_700_000_002_000
+    let t3: Int64 = 1_700_000_003_000
+
+    let expCoffee = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: env.diningCategory.id,
+            amountMinor: 3_500,
+            occurredAtMs: t1,
+            merchant: "Starbucks",
+            note: "100%_off_promo",
+            actorID: env.ctx.userID
+        )
+    )
+    let expSplit = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.wallet.id,
+            amountMinor: 12_000,
+            splits: [
+                SplitInput(categoryID: env.diningCategory.id, amountMinor: 7_000, note: "团队晚餐"),
+                SplitInput(categoryID: env.shoppingCategory.id, amountMinor: 5_000, note: "买书")
+            ],
+            occurredAtMs: t2,
+            merchant: "合单",
+            actorID: env.ctx.userID
+        )
+    )
+    let transfer = try env.txRepo.createTransfer(
+        CreateTransferInput(
+            ledgerID: env.ctx.ledgerID,
+            fromAccountID: env.debit.id,
+            toAccountID: env.wallet.id,
+            amountMinor: 20_000,
+            occurredAtMs: t3,
+            note: "补零钱",
+            actorID: env.ctx.userID
+        )
+    )
+    // Decoy that would match an unescaped LIKE pattern for "100%_off".
+    _ = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: nil,
+            amountMinor: 1_000,
+            occurredAtMs: t3 + 1_000,
+            merchant: "Decoy",
+            note: "100XXoff_promo",
+            actorID: env.ctx.userID
+        )
+    )
+
+    // Case-insensitive merchant query
+    let byMerchant = try env.txRepo.searchTransactions(
+        ledgerID: env.ctx.ledgerID,
+        filter: TransactionSearchFilter(query: "starb")
+    )
+    #expect(byMerchant.map(\.id) == [expCoffee.id])
+
+    // Escaped LIKE wildcards match literal % and _ only
+    let byWildcard = try env.txRepo.searchTransactions(
+        ledgerID: env.ctx.ledgerID,
+        filter: TransactionSearchFilter(query: "100%_off")
+    )
+    #expect(byWildcard.map(\.id) == [expCoffee.id])
+
+    // Split note & split category name search
+    let bySplitNote = try env.txRepo.searchTransactions(
+        ledgerID: env.ctx.ledgerID,
+        filter: TransactionSearchFilter(query: "买书")
+    )
+    #expect(bySplitNote.map(\.id) == [expSplit.id])
+    #expect(bySplitNote[0].splits.count == 2)
+
+    let byCategoryName = try env.txRepo.searchTransactions(
+        ledgerID: env.ctx.ledgerID,
+        filter: TransactionSearchFilter(query: "购物")
+    )
+    #expect(byCategoryName.map(\.id) == [expSplit.id])
+
+    // Category filter matches direct category_id and split category_id
+    let byDining = try env.txRepo.searchTransactions(
+        ledgerID: env.ctx.ledgerID,
+        filter: TransactionSearchFilter(categoryID: env.diningCategory.id)
+    )
+    #expect(byDining.map(\.id) == [expSplit.id, expCoffee.id])
+
+    // Account filter matches both account_id and counterparty_account_id
+    let byWallet = try env.txRepo.searchTransactions(
+        ledgerID: env.ctx.ledgerID,
+        filter: TransactionSearchFilter(accountID: env.wallet.id)
+    )
+    #expect(byWallet.map(\.id) == [transfer.id, expSplit.id])
+
+    // Kind + date range + limit
+    let filtered = try env.txRepo.searchTransactions(
+        ledgerID: env.ctx.ledgerID,
+        filter: TransactionSearchFilter(kind: .expense, fromMs: t1, toMs: t2, limit: 1)
+    )
+    #expect(filtered.map(\.id) == [expSplit.id])
+}

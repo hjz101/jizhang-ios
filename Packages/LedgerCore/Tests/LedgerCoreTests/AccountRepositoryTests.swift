@@ -559,3 +559,324 @@ private func makeSeededDB() throws -> (DatabaseManager, BootstrapContext, Ledger
     #expect(state.adjustments == 0)
     #expect(state.outboxCount == outboxCountBefore)
 }
+
+@Test func ledgerRenameAndCategoryCRUDEnforceHierarchyAndSystemProtection() throws {
+    let (db, ctx, ledgerRepo, _) = try makeSeededDB()
+    let otherLedger = try ledgerRepo.createLedger(
+        name: "备用账本",
+        kind: .sharedReserved,
+        ownerID: ctx.userID
+    )
+
+    // Rename ledger validates name, bumps sync_version, and writes outbox.
+    #expect(throws: LedgerRepositoryError.invalidName) {
+        _ = try ledgerRepo.renameLedger(id: ctx.ledgerID, name: "   ", actorID: ctx.userID)
+    }
+    #expect(throws: LedgerRepositoryError.ledgerNotFound(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)) {
+        _ = try ledgerRepo.renameLedger(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+            name: "不存在",
+            actorID: ctx.userID
+        )
+    }
+    let renamed = try ledgerRepo.renameLedger(id: ctx.ledgerID, name: "  我的日常账本  ", actorID: ctx.userID)
+    #expect(renamed.name == "我的日常账本")
+    #expect(renamed.syncVersion == 1)
+
+    let expenseCats = try ledgerRepo.listCategories(ledgerID: ctx.ledgerID, direction: .expense)
+    let incomeCat = try #require(ledgerRepo.listCategories(ledgerID: ctx.ledgerID, direction: .income).first)
+    let systemExpense = expenseCats[0]
+    let otherLedgerExpense = try #require(ledgerRepo.listCategories(ledgerID: otherLedger.id, direction: .expense).first)
+
+    // Create top-level & second-level custom categories.
+    #expect(throws: LedgerRepositoryError.invalidName) {
+        _ = try ledgerRepo.createCategory(
+            ledgerID: ctx.ledgerID,
+            parentID: nil,
+            name: "  ",
+            icon: "tag",
+            colorToken: "blue",
+            direction: .expense,
+            actorID: ctx.userID
+        )
+    }
+    let travel = try ledgerRepo.createCategory(
+        ledgerID: ctx.ledgerID,
+        parentID: nil,
+        name: "  旅行  ",
+        icon: "airplane",
+        colorToken: "cyan",
+        direction: .expense,
+        actorID: ctx.userID
+    )
+    #expect(travel.name == "旅行")
+    #expect(!travel.isSystem)
+    #expect(travel.sortOrder > (expenseCats.map(\.sortOrder).max() ?? 0))
+
+    // Reject cross-ledger and direction-mismatched parent.
+    #expect(throws: LedgerRepositoryError.crossLedgerCategoryReference(categoryID: otherLedgerExpense.id, expectedLedgerID: ctx.ledgerID)) {
+        _ = try ledgerRepo.createCategory(
+            ledgerID: ctx.ledgerID,
+            parentID: otherLedgerExpense.id,
+            name: "越权子分类",
+            icon: "tag",
+            colorToken: "blue",
+            direction: .expense,
+            actorID: ctx.userID
+        )
+    }
+    #expect(throws: LedgerRepositoryError.categoryDirectionMismatch(categoryID: incomeCat.id, expected: .expense)) {
+        _ = try ledgerRepo.createCategory(
+            ledgerID: ctx.ledgerID,
+            parentID: incomeCat.id,
+            name: "方向不匹配",
+            icon: "tag",
+            colorToken: "blue",
+            direction: .expense,
+            actorID: ctx.userID
+        )
+    }
+
+    let flight = try ledgerRepo.createCategory(
+        ledgerID: ctx.ledgerID,
+        parentID: travel.id,
+        name: "机票",
+        icon: "ticket.fill",
+        colorToken: "cyan",
+        direction: .expense,
+        actorID: ctx.userID
+    )
+    #expect(flight.parentID == travel.id)
+
+    // Reject third-level category.
+    #expect(throws: LedgerRepositoryError.invalidCategoryHierarchy) {
+        _ = try ledgerRepo.createCategory(
+            ledgerID: ctx.ledgerID,
+            parentID: flight.id,
+            name: "国内机票",
+            icon: "ticket",
+            colorToken: "cyan",
+            direction: .expense,
+            actorID: ctx.userID
+        )
+    }
+
+    // Update category guards: cannot self-parent, cannot reparent a parent with active children.
+    #expect(throws: LedgerRepositoryError.invalidCategoryHierarchy) {
+        _ = try ledgerRepo.updateCategory(
+            id: travel.id,
+            name: "旅行",
+            icon: "airplane",
+            colorToken: "cyan",
+            parentID: travel.id,
+            actorID: ctx.userID
+        )
+    }
+    #expect(throws: LedgerRepositoryError.invalidCategoryHierarchy) {
+        _ = try ledgerRepo.updateCategory(
+            id: travel.id,
+            name: "旅行",
+            icon: "airplane",
+            colorToken: "cyan",
+            parentID: systemExpense.id,
+            actorID: ctx.userID
+        )
+    }
+    let updatedFlight = try ledgerRepo.updateCategory(
+        id: flight.id,
+        name: "  机票高铁  ",
+        icon: "tram.fill",
+        colorToken: "teal",
+        parentID: systemExpense.id,
+        actorID: ctx.userID
+    )
+    #expect(updatedFlight.name == "机票高铁")
+    #expect(updatedFlight.parentID == systemExpense.id)
+    #expect(updatedFlight.syncVersion == 1)
+
+    // Move back under travel to verify delete-parent-with-children rejection.
+    _ = try ledgerRepo.updateCategory(
+        id: flight.id,
+        name: "机票高铁",
+        icon: "tram.fill",
+        colorToken: "teal",
+        parentID: travel.id,
+        actorID: ctx.userID
+    )
+
+    // System category and parent with children cannot be deleted.
+    #expect(throws: LedgerRepositoryError.cannotDeleteSystemCategory) {
+        try ledgerRepo.softDeleteCategory(id: systemExpense.id, actorID: ctx.userID)
+    }
+    #expect(throws: LedgerRepositoryError.cannotDeleteCategoryWithChildren) {
+        try ledgerRepo.softDeleteCategory(id: travel.id, actorID: ctx.userID)
+    }
+
+    // Deleting child first then parent succeeds.
+    try ledgerRepo.softDeleteCategory(id: flight.id, actorID: ctx.userID)
+    try ledgerRepo.softDeleteCategory(id: travel.id, actorID: ctx.userID)
+
+    let activeIDs = Set(try ledgerRepo.listCategories(ledgerID: ctx.ledgerID, direction: .expense).map(\.id))
+    #expect(!activeIDs.contains(flight.id))
+    #expect(!activeIDs.contains(travel.id))
+
+    let outboxOps = try db.reader.read { db in
+        try String.fetchAll(
+            db,
+            sql: """
+            SELECT entity_type || ':' || operation
+            FROM sync_outbox
+            WHERE entity_id IN (?, ?, ?)
+            ORDER BY rowid ASC
+            """,
+            arguments: [ctx.ledgerID.uuidString, travel.id.uuidString, flight.id.uuidString]
+        )
+    }
+    #expect(outboxOps.contains("ledger:update"))
+    #expect(outboxOps.contains("category:insert"))
+    #expect(outboxOps.contains("category:update"))
+    #expect(outboxOps.contains("category:delete"))
+}
+
+@Test func accountUpdateAndArchivePreserveImmutableFieldsAndGuardReceivable() throws {
+    let (db, ctx, _, accountRepo) = try makeSeededDB()
+
+    let debit = try accountRepo.createAccount(
+        CreateAccountInput(
+            ledgerID: ctx.ledgerID,
+            name: "招行储蓄",
+            type: .debitCard,
+            initialBalanceMinor: 50_000,
+            actorID: ctx.userID
+        )
+    )
+    let card = try accountRepo.createAccount(
+        CreateAccountInput(
+            ledgerID: ctx.ledgerID,
+            name: "招行信用卡",
+            type: .creditCard,
+            initialBalanceMinor: -10_000,
+            creditLimitMinor: 200_000,
+            statementDay: 5,
+            repaymentRuleType: .fixedDay,
+            repaymentDayValue: 25,
+            actorID: ctx.userID
+        )
+    )
+
+    // Receivable cannot be edited or archived.
+    #expect(throws: AccountRepositoryError.cannotModifyReceivableAccount) {
+        _ = try accountRepo.updateAccount(
+            UpdateAccountInput(
+                accountID: ctx.receivableAccountID,
+                name: "改名",
+                icon: "star",
+                actorID: ctx.userID
+            )
+        )
+    }
+    #expect(throws: AccountRepositoryError.cannotModifyReceivableAccount) {
+        _ = try accountRepo.setAccountArchived(id: ctx.receivableAccountID, isArchived: true, actorID: ctx.userID)
+    }
+
+    // Non-credit-card cannot set billing cycle fields; credit card rejects negative limit & bad days.
+    #expect(throws: AccountRepositoryError.invalidBillingCycle) {
+        _ = try accountRepo.updateAccount(
+            UpdateAccountInput(
+                accountID: debit.id,
+                name: "招行储蓄",
+                icon: "creditcard",
+                statementDay: 10,
+                actorID: ctx.userID
+            )
+        )
+    }
+    #expect(throws: AccountRepositoryError.invalidCreditLimit) {
+        _ = try accountRepo.updateAccount(
+            UpdateAccountInput(
+                accountID: card.id,
+                name: "招行信用卡",
+                icon: "creditcard",
+                creditLimitMinor: -1,
+                actorID: ctx.userID
+            )
+        )
+    }
+    #expect(throws: AccountRepositoryError.invalidBillingCycle) {
+        _ = try accountRepo.updateAccount(
+            UpdateAccountInput(
+                accountID: card.id,
+                name: "招行信用卡",
+                icon: "creditcard",
+                statementDay: 29,
+                actorID: ctx.userID
+            )
+        )
+    }
+    #expect(throws: AccountRepositoryError.invalidBillingCycle) {
+        _ = try accountRepo.updateAccount(
+            UpdateAccountInput(
+                accountID: card.id,
+                name: "招行信用卡",
+                icon: "creditcard",
+                repaymentRuleType: .daysAfterStatement,
+                repaymentDayValue: 0,
+                actorID: ctx.userID
+            )
+        )
+    }
+
+    // Valid credit card update preserves type and initialBalanceMinor.
+    let updatedCard = try accountRepo.updateAccount(
+        UpdateAccountInput(
+            accountID: card.id,
+            name: "  招行全币种  ",
+            icon: "creditcard.fill",
+            colorToken: "red",
+            includeInNetWorth: true,
+            creditLimitMinor: 350_000,
+            statementDay: 12,
+            repaymentRuleType: .daysAfterStatement,
+            repaymentDayValue: 20,
+            actorID: ctx.userID
+        )
+    )
+    #expect(updatedCard.name == "招行全币种")
+    #expect(updatedCard.type == .creditCard)
+    #expect(updatedCard.initialBalanceMinor == -10_000)
+    #expect(updatedCard.creditLimitMinor == 350_000)
+    #expect(updatedCard.statementDay == 12)
+    #expect(updatedCard.repaymentRuleType == .daysAfterStatement)
+    #expect(updatedCard.repaymentDayValue == 20)
+    #expect(updatedCard.syncVersion == 1)
+
+    // Archiving hides account by default from listAccountBalances, but netWorth still counts it.
+    let archived = try accountRepo.setAccountArchived(id: debit.id, isArchived: true, actorID: ctx.userID)
+    #expect(archived.isArchived)
+    #expect(archived.syncVersion == 1)
+
+    let activeOnly = try accountRepo.listAccountBalances(ledgerID: ctx.ledgerID)
+    #expect(!activeOnly.contains(where: { $0.account.id == debit.id }))
+    let withArchived = try accountRepo.listAccountBalances(ledgerID: ctx.ledgerID, includeArchived: true)
+    #expect(withArchived.contains(where: { $0.account.id == debit.id }))
+
+    let nw = try accountRepo.netWorth(ledgerID: ctx.ledgerID)
+    #expect(nw.totalAssetsMinor == 50_000)
+    #expect(nw.totalLiabilitiesMinor == 10_000)
+    #expect(nw.netWorthMinor == 40_000)
+
+    let outboxOps = try db.reader.read { db in
+        try String.fetchAll(
+            db,
+            sql: """
+            SELECT entity_id || ':' || operation
+            FROM sync_outbox
+            WHERE entity_type = 'account' AND entity_id IN (?, ?)
+            ORDER BY rowid ASC
+            """,
+            arguments: [card.id.uuidString, debit.id.uuidString]
+        )
+    }
+    #expect(outboxOps.contains("\(card.id.uuidString):update"))
+    #expect(outboxOps.contains("\(debit.id.uuidString):update"))
+}

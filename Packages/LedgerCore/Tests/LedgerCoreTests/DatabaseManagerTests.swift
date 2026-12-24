@@ -288,3 +288,107 @@ import Testing
     #expect(result.ledgerIDs == [sourceCtx.ledgerID.uuidString])
     #expect(result.ledgerNames == ["个人账本"])
 }
+
+@Test func externalTransactionUniqueIndexIsScopedPerLedger() throws {
+    let db = try DatabaseManager.inMemory()
+    let ctx = try db.bootstrapDefaultPersonalLedger(localUserID: UUID())
+    let ledgerRepo = LedgerRepository(database: db)
+    let otherLedger = try ledgerRepo.createLedger(
+        name: "备用账本",
+        kind: .sharedReserved,
+        ownerID: ctx.userID
+    )
+    let otherReceivableID = try db.reader.read { db in
+        try String.fetchOne(
+            db,
+            sql: "SELECT id FROM accounts WHERE ledger_id = ? AND account_type = 'receivable'",
+            arguments: [otherLedger.id.uuidString]
+        )!
+    }
+    let now: Int64 = 1_700_000_000_000
+
+    try db.writer.write { db in
+        // Same (external_source, external_tx_id) is allowed in two different ledgers.
+        try db.execute(
+            sql: """
+            INSERT INTO transactions (
+                id, ledger_id, kind, amount_minor, occurred_at, account_id,
+                external_source, external_tx_id,
+                created_by, updated_by, created_at, updated_at
+            ) VALUES (?, ?, 'expense', 1000, ?, ?, 'alipay', 'ali-999', ?, ?, ?, ?)
+            """,
+            arguments: [UUID().uuidString, ctx.ledgerID.uuidString, now, ctx.receivableAccountID.uuidString, ctx.userID.uuidString, ctx.userID.uuidString, now, now]
+        )
+        try db.execute(
+            sql: """
+            INSERT INTO transactions (
+                id, ledger_id, kind, amount_minor, occurred_at, account_id,
+                external_source, external_tx_id,
+                created_by, updated_by, created_at, updated_at
+            ) VALUES (?, ?, 'expense', 2000, ?, ?, 'alipay', 'ali-999', ?, ?, ?, ?)
+            """,
+            arguments: [UUID().uuidString, otherLedger.id.uuidString, now, otherReceivableID, ctx.userID.uuidString, ctx.userID.uuidString, now, now]
+        )
+
+        // Duplicate active external tx in the SAME ledger must still fail.
+        do {
+            try db.execute(
+                sql: """
+                INSERT INTO transactions (
+                    id, ledger_id, kind, amount_minor, occurred_at, account_id,
+                    external_source, external_tx_id,
+                    created_by, updated_by, created_at, updated_at
+                ) VALUES (?, ?, 'expense', 3000, ?, ?, 'alipay', 'ali-999', ?, ?, ?, ?)
+                """,
+                arguments: [UUID().uuidString, ctx.ledgerID.uuidString, now, ctx.receivableAccountID.uuidString, ctx.userID.uuidString, ctx.userID.uuidString, now, now]
+            )
+            Issue.record("Expected unique constraint violation within same ledger")
+        } catch let error as DatabaseError {
+            #expect(error.resultCode == .SQLITE_CONSTRAINT)
+        }
+    }
+}
+
+@Test func upgradingV1DatabaseToV2CreatesPreMigrationSnapshotAndRebuildsIndex() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let dbURL = dir.appendingPathComponent("v1.sqlite")
+    let backupDir = dir.appendingPathComponent("Backups")
+
+    var config = Configuration()
+    config.foreignKeysEnabled = true
+    let v1Pool = try DatabasePool(path: dbURL.path, configuration: config)
+    try DatabaseManager.makeMigrator().migrate(v1Pool, upTo: "v1_initial_schema")
+    try v1Pool.close()
+
+    let upgraded = try DatabaseManager(path: dbURL.path, backupsDirectory: backupDir)
+    let snapshots = try FileManager.default.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: nil)
+    #expect(snapshots.count == 1)
+    #expect(snapshots[0].lastPathComponent.hasPrefix("pre-migration-"))
+
+    let snapQueue = try DatabaseQueue(path: snapshots[0].path)
+    let snapMigrations = try snapQueue.read { db in
+        try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
+    }
+    #expect(snapMigrations == ["v1_initial_schema"])
+
+    let upgradedMigrations = try upgraded.reader.read { db in
+        try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
+    }
+    #expect(upgradedMigrations == ["v1_initial_schema", "v2_external_unique_per_ledger"])
+
+    let indexSQL = try upgraded.reader.read { db in
+        try String.fetchOne(
+            db,
+            sql: "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_transactions_external_unique'"
+        )
+    }
+    #expect(indexSQL?.contains("ledger_id") == true)
+
+    // Reopening at v2 must not create another snapshot.
+    _ = try DatabaseManager(path: dbURL.path, backupsDirectory: backupDir)
+    let snapshotsAfterReopen = try FileManager.default.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: nil)
+    #expect(snapshotsAfterReopen.count == 1)
+}

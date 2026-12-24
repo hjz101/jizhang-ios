@@ -379,7 +379,7 @@ public final class DatabaseManager: Sendable {
 
     // MARK: - Schema Migrations
 
-    private static func makeMigrator() -> DatabaseMigrator {
+    static func makeMigrator() -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
 
         migrator.registerMigration("v1_initial_schema") { db in
@@ -763,6 +763,17 @@ public final class DatabaseManager: Sendable {
                     resolved INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
                     created_at INTEGER NOT NULL
                 );
+                """)
+        }
+
+        migrator.registerMigration("v2_external_unique_per_ledger") { db in
+            try db.execute(sql: """
+                DROP INDEX IF EXISTS idx_transactions_external_unique;
+                CREATE UNIQUE INDEX idx_transactions_external_unique
+                    ON transactions(ledger_id, external_source, external_tx_id)
+                    WHERE external_source IS NOT NULL
+                      AND external_tx_id IS NOT NULL
+                      AND deleted_at IS NULL;
                 """)
         }
 

@@ -26,65 +26,13 @@ public struct TransactionRepository: Sendable {
                 )
             }
 
-            let resolvedReimbursable: Int64
-            let isSplit: Bool
-            var validatedSplits: [SplitInput] = []
-
-            if input.splits.isEmpty {
-                guard input.reimbursableMinor <= input.amountMinor else {
-                    throw TransactionValidationError.reimbursableExceedsAmount(
-                        amountMinor: input.amountMinor,
-                        reimbursableMinor: input.reimbursableMinor
-                    )
-                }
-                resolvedReimbursable = input.reimbursableMinor
-                isSplit = false
-            } else {
-                var amountSum: Int64 = 0
-                var reimbursableSum: Int64 = 0
-                for split in input.splits {
-                    guard split.amountMinor > 0 else {
-                        throw TransactionValidationError.invalidSplitConfiguration
-                    }
-                    guard split.reimbursableMinor >= 0 else {
-                        throw TransactionValidationError.invalidAmount
-                    }
-                    guard split.reimbursableMinor <= split.amountMinor else {
-                        throw TransactionValidationError.reimbursableExceedsAmount(
-                            amountMinor: split.amountMinor,
-                            reimbursableMinor: split.reimbursableMinor
-                        )
-                    }
-                    _ = try fetchActiveCategory(
-                        in: db,
-                        ledgerID: input.ledgerID,
-                        categoryID: split.categoryID,
-                        expectedDirection: .expense
-                    )
-                    let (nextAmount, amountOverflow) = amountSum.addingReportingOverflow(split.amountMinor)
-                    let (nextReimbursable, reimbOverflow) = reimbursableSum.addingReportingOverflow(split.reimbursableMinor)
-                    guard !amountOverflow, !reimbOverflow else {
-                        throw TransactionValidationError.invalidAmount
-                    }
-                    amountSum = nextAmount
-                    reimbursableSum = nextReimbursable
-                    validatedSplits.append(split)
-                }
-                guard amountSum == input.amountMinor else {
-                    throw TransactionValidationError.splitSumMismatch(
-                        expected: input.amountMinor,
-                        actual: amountSum
-                    )
-                }
-                guard input.reimbursableMinor == 0 || input.reimbursableMinor == reimbursableSum else {
-                    throw TransactionValidationError.splitReimbursableSumMismatch(
-                        expected: reimbursableSum,
-                        actual: input.reimbursableMinor
-                    )
-                }
-                resolvedReimbursable = reimbursableSum
-                isSplit = true
-            }
+            let (resolvedReimbursable, isSplit, validatedSplits) = try validateExpenseSplits(
+                in: db,
+                ledgerID: input.ledgerID,
+                amountMinor: input.amountMinor,
+                reimbursableMinor: input.reimbursableMinor,
+                splits: input.splits
+            )
 
             let nowMs = currentTimestampMs()
             let tx = Transaction(
@@ -779,6 +727,381 @@ public struct TransactionRepository: Sendable {
         }
     }
 
+    public func updateTransaction(_ input: UpdateTransactionInput) throws -> TransactionDetail {
+        try database.writer.write { db in
+            guard var tx = try Transaction
+                .filter(Column("id") == input.transactionID.uuidString && Column("deleted_at") == nil)
+                .fetchOne(db) else {
+                throw TransactionValidationError.transactionNotFound(input.transactionID)
+            }
+
+            let nowMs = currentTimestampMs()
+
+            switch tx.kind {
+            case .salaryCredit, .reimbursementSettlement:
+                throw TransactionValidationError.unsupportedEditKind(tx.kind)
+
+            case .balanceAdjustment:
+                // Only timing and note are editable so signedDeltaMinor integrity is preserved.
+                tx.occurredAt = input.occurredAtMs
+                tx.note = input.note
+
+            case .expense:
+                guard input.amountMinor > 0, input.reimbursableMinor >= 0 else {
+                    throw TransactionValidationError.invalidAmount
+                }
+                let activeRefundCount = try Transaction
+                    .filter(
+                        Column("parent_transaction_id") == tx.id.uuidString
+                            && Column("kind") == TransactionKind.refund.rawValue
+                            && Column("deleted_at") == nil
+                    )
+                    .fetchCount(db)
+                let activeLinkCount = try ReimbursementLink
+                    .filter(
+                        Column("expense_transaction_id") == tx.id.uuidString
+                            && Column("deleted_at") == nil
+                    )
+                    .fetchCount(db)
+                let existingSplits = try TransactionSplit
+                    .filter(Column("transaction_id") == tx.id.uuidString && Column("deleted_at") == nil)
+                    .order(Column("created_at").asc, Column("id").asc)
+                    .fetchAll(db)
+                let isReferenced = activeRefundCount > 0 || activeLinkCount > 0 || tx.writtenOffMinor > 0
+
+                if isReferenced {
+                    let reimbursableMatches = input.reimbursableMinor == tx.reimbursableMinor
+                        || (
+                            !input.splits.isEmpty
+                                && input.reimbursableMinor == 0
+                                && existingSplits.reduce(0) { $0 + $1.reimbursableMinor } == tx.reimbursableMinor
+                        )
+                    guard input.amountMinor == tx.amountMinor,
+                          input.accountID == tx.accountID,
+                          reimbursableMatches,
+                          splitsMatch(existingSplits, input.splits) else {
+                        throw TransactionValidationError.cannotModifyAmountsOnReferencedExpense(tx.id)
+                    }
+                    if !tx.isSplit {
+                        if let categoryID = input.categoryID {
+                            _ = try fetchActiveCategory(
+                                in: db,
+                                ledgerID: tx.ledgerID,
+                                categoryID: categoryID,
+                                expectedDirection: .expense
+                            )
+                        }
+                        tx.categoryID = input.categoryID
+                    }
+                    tx.occurredAt = input.occurredAtMs
+                    tx.merchant = input.merchant
+                    tx.note = input.note
+                } else {
+                    let account = try fetchActiveAccount(in: db, ledgerID: tx.ledgerID, accountID: input.accountID)
+                    if let categoryID = input.categoryID {
+                        _ = try fetchActiveCategory(
+                            in: db,
+                            ledgerID: tx.ledgerID,
+                            categoryID: categoryID,
+                            expectedDirection: .expense
+                        )
+                    }
+                    let (resolvedReimbursable, isSplit, validatedSplits) = try validateExpenseSplits(
+                        in: db,
+                        ledgerID: tx.ledgerID,
+                        amountMinor: input.amountMinor,
+                        reimbursableMinor: input.reimbursableMinor,
+                        splits: input.splits
+                    )
+
+                    for var oldSplit in existingSplits {
+                        oldSplit.deletedAt = nowMs
+                        oldSplit.updatedBy = input.actorID
+                        oldSplit.updatedAt = nowMs
+                        oldSplit.syncVersion += 1
+                        try oldSplit.update(db)
+                        try SyncOutboxWriter.record(
+                            db,
+                            entityType: .transactionSplit,
+                            entityID: oldSplit.id,
+                            ledgerID: oldSplit.ledgerID,
+                            operation: .delete,
+                            payloadJSON: encodeSyncPayload(oldSplit),
+                            nowMs: nowMs
+                        )
+                    }
+
+                    for splitInput in validatedSplits {
+                        let newSplit = TransactionSplit(
+                            ledgerID: tx.ledgerID,
+                            transactionID: tx.id,
+                            categoryID: splitInput.categoryID,
+                            amountMinor: splitInput.amountMinor,
+                            reimbursableMinor: splitInput.reimbursableMinor,
+                            note: splitInput.note,
+                            createdBy: input.actorID,
+                            updatedBy: input.actorID,
+                            createdAt: nowMs,
+                            updatedAt: nowMs
+                        )
+                        try newSplit.insert(db)
+                        try SyncOutboxWriter.record(
+                            db,
+                            entityType: .transactionSplit,
+                            entityID: newSplit.id,
+                            ledgerID: newSplit.ledgerID,
+                            operation: .insert,
+                            payloadJSON: encodeSyncPayload(newSplit),
+                            nowMs: nowMs
+                        )
+                    }
+
+                    tx.amountMinor = input.amountMinor
+                    tx.currencyCode = account.currencyCode
+                    tx.occurredAt = input.occurredAtMs
+                    tx.accountID = account.id
+                    tx.categoryID = input.categoryID
+                    tx.merchant = input.merchant
+                    tx.note = input.note
+                    tx.reimbursableMinor = resolvedReimbursable
+                    tx.isSplit = isSplit
+                    tx.reimbursementStatus = computeReimbursementStatus(
+                        reimbursable: resolvedReimbursable,
+                        reimbursed: tx.reimbursedMinor,
+                        writtenOff: tx.writtenOffMinor,
+                        refundOffset: 0
+                    )
+                }
+
+            case .income:
+                guard input.amountMinor > 0 else {
+                    throw TransactionValidationError.invalidAmount
+                }
+                let account = try fetchActiveAccount(in: db, ledgerID: tx.ledgerID, accountID: input.accountID)
+                if let categoryID = input.categoryID {
+                    _ = try fetchActiveCategory(
+                        in: db,
+                        ledgerID: tx.ledgerID,
+                        categoryID: categoryID,
+                        expectedDirection: .income
+                    )
+                }
+                tx.amountMinor = input.amountMinor
+                tx.currencyCode = account.currencyCode
+                tx.occurredAt = input.occurredAtMs
+                tx.accountID = account.id
+                tx.categoryID = input.categoryID
+                tx.merchant = input.merchant
+                tx.note = input.note
+
+            case .transfer:
+                guard input.amountMinor > 0, input.feeMinor >= 0,
+                      !input.amountMinor.addingReportingOverflow(input.feeMinor).overflow else {
+                    throw TransactionValidationError.invalidAmount
+                }
+                guard let toAccountID = input.counterpartyAccountID, input.accountID != toAccountID else {
+                    throw TransactionValidationError.invalidTransferAccounts
+                }
+                let fromAccount = try fetchActiveAccount(in: db, ledgerID: tx.ledgerID, accountID: input.accountID)
+                let toAccount = try fetchActiveAccount(in: db, ledgerID: tx.ledgerID, accountID: toAccountID)
+                tx.amountMinor = input.amountMinor
+                tx.feeMinor = input.feeMinor
+                tx.currencyCode = fromAccount.currencyCode
+                tx.occurredAt = input.occurredAtMs
+                tx.accountID = fromAccount.id
+                tx.counterpartyAccountID = toAccount.id
+                tx.note = input.note
+
+            case .refund:
+                guard input.amountMinor > 0 else {
+                    throw TransactionValidationError.invalidAmount
+                }
+                let account = try fetchActiveAccount(in: db, ledgerID: tx.ledgerID, accountID: input.accountID)
+                guard tx.refundReimbursableOffsetMinor <= input.amountMinor else {
+                    throw TransactionValidationError.invalidReimbursableOffset(
+                        requestedMinor: tx.refundReimbursableOffsetMinor,
+                        maxAllowedMinor: input.amountMinor
+                    )
+                }
+                // Skip over-refund cap when amount is unchanged so metadata edits succeed on confirmed over-refunds.
+                if input.amountMinor != tx.amountMinor, let parentID = tx.parentTransactionID,
+                   let parent = try Transaction
+                    .filter(Column("id") == parentID.uuidString && Column("deleted_at") == nil)
+                    .fetchOne(db) {
+                    let otherTotals = try sumActiveRefunds(in: db, parentTransactionID: parent.id, excludingID: tx.id)
+                    let (newTotal, parentOverflow) = otherTotals.amountMinor.addingReportingOverflow(input.amountMinor)
+                    guard !parentOverflow else {
+                        throw TransactionValidationError.invalidAmount
+                    }
+                    if newTotal > parent.amountMinor {
+                        throw TransactionValidationError.overRefundRequiresConfirmation(
+                            parentTransactionID: parent.id,
+                            existingRefundMinor: otherTotals.amountMinor,
+                            requestedMinor: input.amountMinor,
+                            limitMinor: parent.amountMinor
+                        )
+                    }
+                    if let splitID = tx.parentSplitID,
+                       let split = try TransactionSplit
+                        .filter(Column("id") == splitID.uuidString && Column("deleted_at") == nil)
+                        .fetchOne(db) {
+                        let otherSplitTotals = try sumActiveSplitRefunds(in: db, parentSplitID: split.id, excludingID: tx.id)
+                        let (newSplitTotal, splitOverflow) = otherSplitTotals.amountMinor.addingReportingOverflow(input.amountMinor)
+                        guard !splitOverflow else {
+                            throw TransactionValidationError.invalidAmount
+                        }
+                        if newSplitTotal > split.amountMinor {
+                            throw TransactionValidationError.overRefundRequiresConfirmation(
+                                parentTransactionID: parent.id,
+                                existingRefundMinor: otherSplitTotals.amountMinor,
+                                requestedMinor: input.amountMinor,
+                                limitMinor: split.amountMinor
+                            )
+                        }
+                    }
+                }
+                tx.amountMinor = input.amountMinor
+                tx.currencyCode = account.currencyCode
+                tx.occurredAt = input.occurredAtMs
+                tx.accountID = account.id
+                tx.note = input.note
+            }
+
+            tx.updatedBy = input.actorID
+            tx.updatedAt = nowMs
+            tx.syncVersion += 1
+            try tx.update(db)
+            try SyncOutboxWriter.record(
+                db,
+                entityType: .transaction,
+                entityID: tx.id,
+                ledgerID: tx.ledgerID,
+                operation: .update,
+                payloadJSON: encodeSyncPayload(tx),
+                nowMs: nowMs
+            )
+
+            let details = try hydrateTransactionDetails(
+                in: db,
+                ledgerID: tx.ledgerID,
+                transactions: [tx],
+                parentIDsSQL: "SELECT :txID",
+                filterArgs: [
+                    "ledgerID": tx.ledgerID.uuidString,
+                    "txID": tx.id.uuidString
+                ]
+            )
+            return details[0]
+        }
+    }
+
+    public func searchTransactions(
+        ledgerID: UUID,
+        filter: TransactionSearchFilter
+    ) throws -> [TransactionDetail] {
+        guard filter.limit > 0 else { return [] }
+        return try database.reader.read { db in
+            var clauses = [
+                "t.ledger_id = :ledgerID",
+                "t.deleted_at IS NULL"
+            ]
+            var argsDict: [String: (any DatabaseValueConvertible)?] = [
+                "ledgerID": ledgerID.uuidString,
+                "limit": filter.limit
+            ]
+
+            if let fromMs = filter.fromMs {
+                clauses.append("t.occurred_at >= :fromMs")
+                argsDict["fromMs"] = fromMs
+            }
+            if let toMs = filter.toMs {
+                clauses.append("t.occurred_at <= :toMs")
+                argsDict["toMs"] = toMs
+            }
+            if let kind = filter.kind {
+                clauses.append("t.kind = :kind")
+                argsDict["kind"] = kind.rawValue
+            }
+            if let accountID = filter.accountID {
+                clauses.append("(t.account_id = :accountID OR t.counterparty_account_id = :accountID)")
+                argsDict["accountID"] = accountID.uuidString
+            }
+            if let categoryID = filter.categoryID {
+                clauses.append("""
+                    (
+                        t.category_id = :categoryID
+                        OR EXISTS (
+                            SELECT 1 FROM transaction_splits s
+                            WHERE s.ledger_id = :ledgerID
+                              AND s.transaction_id = t.id
+                              AND s.deleted_at IS NULL
+                              AND s.category_id = :categoryID
+                        )
+                    )
+                    """)
+                argsDict["categoryID"] = categoryID.uuidString
+            }
+            if let trimmedQuery = filter.query?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !trimmedQuery.isEmpty {
+                clauses.append("""
+                    (
+                        LOWER(COALESCE(t.merchant, '')) LIKE LOWER(:likePattern) ESCAPE '\\'
+                        OR LOWER(COALESCE(t.note, '')) LIKE LOWER(:likePattern) ESCAPE '\\'
+                        OR EXISTS (
+                            SELECT 1 FROM categories c
+                            WHERE c.ledger_id = :ledgerID
+                              AND c.id = t.category_id
+                              AND LOWER(c.name) LIKE LOWER(:likePattern) ESCAPE '\\'
+                        )
+                        OR EXISTS (
+                            SELECT 1 FROM transaction_splits s
+                            LEFT JOIN categories sc
+                              ON sc.ledger_id = :ledgerID
+                             AND sc.id = s.category_id
+                            WHERE s.ledger_id = :ledgerID
+                              AND s.transaction_id = t.id
+                              AND s.deleted_at IS NULL
+                              AND (
+                                  LOWER(COALESCE(s.note, '')) LIKE LOWER(:likePattern) ESCAPE '\\'
+                                  OR LOWER(COALESCE(sc.name, '')) LIKE LOWER(:likePattern) ESCAPE '\\'
+                              )
+                        )
+                    )
+                    """)
+                argsDict["likePattern"] = Self.escapedLikePattern(trimmedQuery)
+            }
+
+            let whereSQL = clauses.joined(separator: " AND ")
+            let filterArgs = StatementArguments(argsDict)
+            let transactions = try Transaction.fetchAll(
+                db,
+                sql: """
+                SELECT t.* FROM transactions t
+                WHERE \(whereSQL)
+                ORDER BY t.occurred_at DESC, t.created_at DESC, t.id ASC
+                LIMIT :limit
+                """,
+                arguments: filterArgs
+            )
+            guard !transactions.isEmpty else { return [] }
+
+            let parentIDsSQL = """
+                SELECT t.id FROM transactions t
+                WHERE \(whereSQL)
+                ORDER BY t.occurred_at DESC, t.created_at DESC, t.id ASC
+                LIMIT :limit
+                """
+
+            return try hydrateTransactionDetails(
+                in: db,
+                ledgerID: ledgerID,
+                transactions: transactions,
+                parentIDsSQL: parentIDsSQL,
+                filterArgs: filterArgs
+            )
+        }
+    }
+
     public func fetchLedgerTransactions(
         ledgerID: UUID,
         fromMs: Int64?,
@@ -1039,7 +1362,96 @@ public struct TransactionRepository: Sendable {
         return category
     }
 
-    private func sumActiveRefunds(in db: Database, parentTransactionID: UUID) throws -> RefundTotals {
+    private func validateExpenseSplits(
+        in db: Database,
+        ledgerID: UUID,
+        amountMinor: Int64,
+        reimbursableMinor: Int64,
+        splits: [SplitInput]
+    ) throws -> (resolvedReimbursable: Int64, isSplit: Bool, validatedSplits: [SplitInput]) {
+        if splits.isEmpty {
+            guard reimbursableMinor <= amountMinor else {
+                throw TransactionValidationError.reimbursableExceedsAmount(
+                    amountMinor: amountMinor,
+                    reimbursableMinor: reimbursableMinor
+                )
+            }
+            return (reimbursableMinor, false, [])
+        }
+
+        var amountSum: Int64 = 0
+        var reimbursableSum: Int64 = 0
+        var validatedSplits: [SplitInput] = []
+        validatedSplits.reserveCapacity(splits.count)
+        for split in splits {
+            guard split.amountMinor > 0 else {
+                throw TransactionValidationError.invalidSplitConfiguration
+            }
+            guard split.reimbursableMinor >= 0 else {
+                throw TransactionValidationError.invalidAmount
+            }
+            guard split.reimbursableMinor <= split.amountMinor else {
+                throw TransactionValidationError.reimbursableExceedsAmount(
+                    amountMinor: split.amountMinor,
+                    reimbursableMinor: split.reimbursableMinor
+                )
+            }
+            _ = try fetchActiveCategory(
+                in: db,
+                ledgerID: ledgerID,
+                categoryID: split.categoryID,
+                expectedDirection: .expense
+            )
+            let (nextAmount, amountOverflow) = amountSum.addingReportingOverflow(split.amountMinor)
+            let (nextReimbursable, reimbOverflow) = reimbursableSum.addingReportingOverflow(split.reimbursableMinor)
+            guard !amountOverflow, !reimbOverflow else {
+                throw TransactionValidationError.invalidAmount
+            }
+            amountSum = nextAmount
+            reimbursableSum = nextReimbursable
+            validatedSplits.append(split)
+        }
+        guard amountSum == amountMinor else {
+            throw TransactionValidationError.splitSumMismatch(
+                expected: amountMinor,
+                actual: amountSum
+            )
+        }
+        guard reimbursableMinor == 0 || reimbursableMinor == reimbursableSum else {
+            throw TransactionValidationError.splitReimbursableSumMismatch(
+                expected: reimbursableSum,
+                actual: reimbursableMinor
+            )
+        }
+        return (reimbursableSum, true, validatedSplits)
+    }
+
+    private func splitsMatch(_ existing: [TransactionSplit], _ inputs: [SplitInput]) -> Bool {
+        guard existing.count == inputs.count else { return false }
+        for (old, new) in zip(existing, inputs) {
+            guard old.categoryID == new.categoryID,
+                  old.amountMinor == new.amountMinor,
+                  old.reimbursableMinor == new.reimbursableMinor,
+                  old.note == new.note else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func escapedLikePattern(_ raw: String) -> String {
+        let escaped = raw
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+        return "%\(escaped)%"
+    }
+
+    private func sumActiveRefunds(
+        in db: Database,
+        parentTransactionID: UUID,
+        excludingID: UUID? = nil
+    ) throws -> RefundTotals {
         let row = try Row.fetchOne(
             db,
             sql: """
@@ -1049,8 +1461,9 @@ public struct TransactionRepository: Sendable {
             WHERE parent_transaction_id = ?
               AND kind = 'refund'
               AND deleted_at IS NULL
+              AND (? IS NULL OR id != ?)
             """,
-            arguments: [parentTransactionID.uuidString]
+            arguments: [parentTransactionID.uuidString, excludingID?.uuidString, excludingID?.uuidString]
         )
         return RefundTotals(
             amountMinor: row?["amount_total"] ?? 0,
@@ -1058,7 +1471,11 @@ public struct TransactionRepository: Sendable {
         )
     }
 
-    private func sumActiveSplitRefunds(in db: Database, parentSplitID: UUID) throws -> RefundTotals {
+    private func sumActiveSplitRefunds(
+        in db: Database,
+        parentSplitID: UUID,
+        excludingID: UUID? = nil
+    ) throws -> RefundTotals {
         let row = try Row.fetchOne(
             db,
             sql: """
@@ -1068,8 +1485,9 @@ public struct TransactionRepository: Sendable {
             WHERE parent_split_id = ?
               AND kind = 'refund'
               AND deleted_at IS NULL
+              AND (? IS NULL OR id != ?)
             """,
-            arguments: [parentSplitID.uuidString]
+            arguments: [parentSplitID.uuidString, excludingID?.uuidString, excludingID?.uuidString]
         )
         return RefundTotals(
             amountMinor: row?["amount_total"] ?? 0,

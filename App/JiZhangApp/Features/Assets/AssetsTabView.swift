@@ -650,8 +650,12 @@ func friendlyAppError(_ error: Error) -> String {
     }
     if let ledgerError = error as? LedgerRepositoryError {
         switch ledgerError {
-        case .invalidName: return "请输入账本名称"
+        case .invalidName: return "请输入名称"
         case .invalidCurrencyCode: return "货币代码须为 3 位英文字母"
+        case .cannotDeleteSystemCategory: return "系统默认分类不可删除"
+        case .cannotDeleteCategoryWithChildren: return "请先删除子分类后再删除此分类"
+        case .invalidCategoryHierarchy: return "分类最多支持两级且不可循环引用"
+        default: return "账本或分类操作失败（\(ledgerError)）"
         }
     }
     if let budgetError = error as? BudgetRepositoryError {

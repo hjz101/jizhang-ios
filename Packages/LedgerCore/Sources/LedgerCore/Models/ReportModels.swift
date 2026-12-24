@@ -80,6 +80,7 @@ public enum BudgetRepositoryError: Error, Sendable, Equatable {
     case invalidYearMonth(String)
     case ledgerNotFound(UUID)
     case categoryNotFound(UUID)
+    case budgetNotFound(UUID)
     case crossLedgerReference(expectedLedgerID: UUID, entityID: UUID)
     case categoryDirectionMismatch(categoryID: UUID, expected: CategoryDirection)
 }

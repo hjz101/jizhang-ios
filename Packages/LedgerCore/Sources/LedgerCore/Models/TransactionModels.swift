@@ -400,6 +400,8 @@ public enum TransactionValidationError: Error, Sendable, Equatable {
     case invalidWriteOffTimestamp(writtenOffAtMs: Int64, expenseOccurredAtMs: Int64)
     case invalidWriteOffAmount(requestedMinor: Int64, pendingMinor: Int64)
     case cannotDeleteReferencedExpense(UUID)
+    case unsupportedEditKind(TransactionKind)
+    case cannotModifyAmountsOnReferencedExpense(UUID)
 }
 
 public struct SplitInput: Sendable, Equatable {
@@ -592,5 +594,76 @@ public struct SettleReimbursementsInput: Sendable, Equatable {
         self.occurredAtMs = occurredAtMs
         self.note = note
         self.actorID = actorID
+    }
+}
+
+public struct UpdateTransactionInput: Sendable, Equatable {
+    public let transactionID: UUID
+    public let amountMinor: Int64
+    public let feeMinor: Int64
+    public let occurredAtMs: Int64
+    public let accountID: UUID
+    public let counterpartyAccountID: UUID?
+    public let categoryID: UUID?
+    public let merchant: String?
+    public let note: String?
+    public let reimbursableMinor: Int64
+    public let splits: [SplitInput]
+    public let actorID: UUID
+
+    public init(
+        transactionID: UUID,
+        amountMinor: Int64,
+        feeMinor: Int64 = 0,
+        occurredAtMs: Int64,
+        accountID: UUID,
+        counterpartyAccountID: UUID? = nil,
+        categoryID: UUID? = nil,
+        merchant: String? = nil,
+        note: String? = nil,
+        reimbursableMinor: Int64 = 0,
+        splits: [SplitInput] = [],
+        actorID: UUID
+    ) {
+        self.transactionID = transactionID
+        self.amountMinor = amountMinor
+        self.feeMinor = feeMinor
+        self.occurredAtMs = occurredAtMs
+        self.accountID = accountID
+        self.counterpartyAccountID = counterpartyAccountID
+        self.categoryID = categoryID
+        self.merchant = merchant
+        self.note = note
+        self.reimbursableMinor = reimbursableMinor
+        self.splits = splits
+        self.actorID = actorID
+    }
+}
+
+public struct TransactionSearchFilter: Sendable, Equatable {
+    public let query: String?
+    public let kind: TransactionKind?
+    public let categoryID: UUID?
+    public let accountID: UUID?
+    public let fromMs: Int64?
+    public let toMs: Int64?
+    public let limit: Int
+
+    public init(
+        query: String? = nil,
+        kind: TransactionKind? = nil,
+        categoryID: UUID? = nil,
+        accountID: UUID? = nil,
+        fromMs: Int64? = nil,
+        toMs: Int64? = nil,
+        limit: Int = 200
+    ) {
+        self.query = query
+        self.kind = kind
+        self.categoryID = categoryID
+        self.accountID = accountID
+        self.fromMs = fromMs
+        self.toMs = toMs
+        self.limit = limit
     }
 }

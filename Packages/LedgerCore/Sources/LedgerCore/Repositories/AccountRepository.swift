@@ -5,7 +5,9 @@ public enum AccountRepositoryError: Error, Sendable, Equatable {
     case invalidName
     case invalidCurrencyCode
     case invalidBillingCycle
+    case invalidCreditLimit
     case cannotCreateSystemReceivableAccount
+    case cannotModifyReceivableAccount
     case cannotAdjustReceivableAccount
     case ledgerNotFound(UUID)
     case accountNotFound(UUID)
@@ -104,18 +106,13 @@ public struct AccountRepository: Sendable {
         guard let normalizedCurrency = normalizeCurrencyCode(input.currencyCode) else {
             throw AccountRepositoryError.invalidCurrencyCode
         }
-        if let statementDay = input.statementDay, !(1...28).contains(statementDay) {
-            throw AccountRepositoryError.invalidBillingCycle
-        }
-        if let repaymentDay = input.repaymentDayValue {
-            let valid = switch input.repaymentRuleType {
-            case .fixedDay: (1...28).contains(repaymentDay)
-            case .daysAfterStatement, nil: repaymentDay >= 1
-            }
-            guard valid else {
-                throw AccountRepositoryError.invalidBillingCycle
-            }
-        }
+        try Self.validateBillingCycle(
+            accountType: input.type,
+            creditLimitMinor: input.creditLimitMinor,
+            statementDay: input.statementDay,
+            repaymentRuleType: input.repaymentRuleType,
+            repaymentDayValue: input.repaymentDayValue
+        )
 
         return try database.writer.write { db in
             let ledgerExists = try Bool.fetchOne(
@@ -163,6 +160,119 @@ public struct AccountRepository: Sendable {
         }
     }
 
+    public func updateAccount(_ input: UpdateAccountInput) throws -> Account {
+        let trimmedName = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw AccountRepositoryError.invalidName
+        }
+
+        return try database.writer.write { db in
+            guard var account = try Account
+                .filter(Column("id") == input.accountID.uuidString && Column("deleted_at") == nil)
+                .fetchOne(db) else {
+                throw AccountRepositoryError.accountNotFound(input.accountID)
+            }
+            guard account.type != .receivable else {
+                throw AccountRepositoryError.cannotModifyReceivableAccount
+            }
+            try Self.validateBillingCycle(
+                accountType: account.type,
+                creditLimitMinor: input.creditLimitMinor,
+                statementDay: input.statementDay,
+                repaymentRuleType: input.repaymentRuleType,
+                repaymentDayValue: input.repaymentDayValue
+            )
+
+            let nowMs = currentTimestampMs()
+            account.name = trimmedName
+            account.icon = input.icon
+            account.colorToken = input.colorToken
+            account.includeInNetWorth = input.includeInNetWorth
+            account.creditLimitMinor = input.creditLimitMinor
+            account.statementDay = input.statementDay
+            account.repaymentRuleType = input.repaymentRuleType
+            account.repaymentDayValue = input.repaymentDayValue
+            account.updatedBy = input.actorID
+            account.updatedAt = nowMs
+            account.syncVersion += 1
+            try account.update(db)
+            try SyncOutboxWriter.record(
+                db,
+                entityType: .account,
+                entityID: account.id,
+                ledgerID: account.ledgerID,
+                operation: .update,
+                payloadJSON: encodeSyncPayload(account),
+                nowMs: nowMs
+            )
+            return account
+        }
+    }
+
+    public func setAccountArchived(id: UUID, isArchived: Bool, actorID: UUID) throws -> Account {
+        try database.writer.write { db in
+            guard var account = try Account
+                .filter(Column("id") == id.uuidString && Column("deleted_at") == nil)
+                .fetchOne(db) else {
+                throw AccountRepositoryError.accountNotFound(id)
+            }
+            guard account.type != .receivable else {
+                throw AccountRepositoryError.cannotModifyReceivableAccount
+            }
+
+            let nowMs = currentTimestampMs()
+            account.isArchived = isArchived
+            account.updatedBy = actorID
+            account.updatedAt = nowMs
+            account.syncVersion += 1
+            try account.update(db)
+            try SyncOutboxWriter.record(
+                db,
+                entityType: .account,
+                entityID: account.id,
+                ledgerID: account.ledgerID,
+                operation: .update,
+                payloadJSON: encodeSyncPayload(account),
+                nowMs: nowMs
+            )
+            return account
+        }
+    }
+
+    private static func validateBillingCycle(
+        accountType: AccountType,
+        creditLimitMinor: Int64?,
+        statementDay: Int?,
+        repaymentRuleType: RepaymentRuleType?,
+        repaymentDayValue: Int?
+    ) throws {
+        if let creditLimitMinor, creditLimitMinor < 0 {
+            throw AccountRepositoryError.invalidCreditLimit
+        }
+        let hasBillingFields = creditLimitMinor != nil
+            || statementDay != nil
+            || repaymentRuleType != nil
+            || repaymentDayValue != nil
+        if accountType != .creditCard {
+            guard !hasBillingFields else {
+                throw AccountRepositoryError.invalidBillingCycle
+            }
+            return
+        }
+        if let statementDay, !(1...28).contains(statementDay) {
+            throw AccountRepositoryError.invalidBillingCycle
+        }
+        if let repaymentDay = repaymentDayValue {
+            let valid = switch repaymentRuleType {
+            case .fixedDay: (1...28).contains(repaymentDay)
+            case .daysAfterStatement, nil: repaymentDay >= 1
+            }
+            guard valid else {
+                throw AccountRepositoryError.invalidBillingCycle
+            }
+        }
+    }
+
     public static func balanceMinor(in db: Database, accountID: UUID, asOfMs: Int64? = nil) throws -> Int64 {
         guard let ledgerIDString = try String.fetchOne(
             db,
@@ -197,7 +307,8 @@ public struct AccountRepository: Sendable {
     public static func listAccountBalances(
         in db: Database,
         ledgerID: UUID,
-        asOfMs: Int64? = nil
+        asOfMs: Int64? = nil,
+        includeArchived: Bool = false
     ) throws -> [AccountBalanceSnapshot] {
         let sql = """
             \(accountBalanceDeltasCTE)
@@ -206,6 +317,7 @@ public struct AccountRepository: Sendable {
             LEFT JOIN account_delta_totals d ON d.account_id = a.id
             WHERE a.ledger_id = :ledgerID
               AND a.deleted_at IS NULL
+              AND (:includeArchived = 1 OR a.is_archived = 0)
             ORDER BY a.sort_order ASC, a.created_at ASC, a.id ASC
             """
         let rows = try Row.fetchAll(
@@ -213,7 +325,8 @@ public struct AccountRepository: Sendable {
             sql: sql,
             arguments: [
                 "ledgerID": ledgerID.uuidString,
-                "asOfMs": asOfMs
+                "asOfMs": asOfMs,
+                "includeArchived": includeArchived ? 1 : 0
             ]
         )
         return try rows.map { row in
@@ -224,14 +337,24 @@ public struct AccountRepository: Sendable {
         }
     }
 
-    public func listAccountBalances(ledgerID: UUID, asOfMs: Int64? = nil) throws -> [AccountBalanceSnapshot] {
+    public func listAccountBalances(
+        ledgerID: UUID,
+        asOfMs: Int64? = nil,
+        includeArchived: Bool = false
+    ) throws -> [AccountBalanceSnapshot] {
         try database.reader.read { db in
-            try Self.listAccountBalances(in: db, ledgerID: ledgerID, asOfMs: asOfMs)
+            try Self.listAccountBalances(
+                in: db,
+                ledgerID: ledgerID,
+                asOfMs: asOfMs,
+                includeArchived: includeArchived
+            )
         }
     }
 
     public func netWorth(ledgerID: UUID, asOfMs: Int64? = nil) throws -> NetWorthSummary {
-        let snapshots = try listAccountBalances(ledgerID: ledgerID, asOfMs: asOfMs)
+        // Include archived accounts so archiving a non-zero account does not silently drop its balance.
+        let snapshots = try listAccountBalances(ledgerID: ledgerID, asOfMs: asOfMs, includeArchived: true)
         var totalAssetsMinor: Int64 = 0
         var totalLiabilitiesMinor: Int64 = 0
         var netWorthMinor: Int64 = 0

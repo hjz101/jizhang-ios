@@ -169,6 +169,43 @@ public struct CreateAccountInput: Sendable, Equatable {
     }
 }
 
+public struct UpdateAccountInput: Sendable, Equatable {
+    public let accountID: UUID
+    public let name: String
+    public let icon: String
+    public let colorToken: String?
+    public let includeInNetWorth: Bool
+    public let creditLimitMinor: Int64?
+    public let statementDay: Int?
+    public let repaymentRuleType: RepaymentRuleType?
+    public let repaymentDayValue: Int?
+    public let actorID: UUID
+
+    public init(
+        accountID: UUID,
+        name: String,
+        icon: String,
+        colorToken: String? = nil,
+        includeInNetWorth: Bool = true,
+        creditLimitMinor: Int64? = nil,
+        statementDay: Int? = nil,
+        repaymentRuleType: RepaymentRuleType? = nil,
+        repaymentDayValue: Int? = nil,
+        actorID: UUID
+    ) {
+        self.accountID = accountID
+        self.name = name
+        self.icon = icon
+        self.colorToken = colorToken
+        self.includeInNetWorth = includeInNetWorth
+        self.creditLimitMinor = creditLimitMinor
+        self.statementDay = statementDay
+        self.repaymentRuleType = repaymentRuleType
+        self.repaymentDayValue = repaymentDayValue
+        self.actorID = actorID
+    }
+}
+
 public struct AccountBalanceSnapshot: Sendable, Equatable, Identifiable {
     public var id: UUID { account.id }
     public let account: Account
