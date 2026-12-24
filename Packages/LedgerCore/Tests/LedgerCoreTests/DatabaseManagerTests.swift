@@ -381,12 +381,22 @@ import Testing
         "v1_initial_schema",
         "v2_external_unique_per_ledger",
         "v3_phase2_inbox_and_column_templates",
-        "v4_recurring_anchor_day"
+        "v4_recurring_anchor_day",
+        "v5_work_hours_ledger"
     ])
     let recurringColumns = try upgraded.reader.read { db in
         try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('recurring_rules')")
     }
     #expect(recurringColumns.contains("anchor_day"))
+    let upgradedTablesAndIndexes = try upgraded.reader.read { db in
+        (
+            tables: try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table'"),
+            indexes: try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'index'")
+        )
+    }
+    #expect(upgradedTablesAndIndexes.tables.contains("work_profiles"))
+    #expect(upgradedTablesAndIndexes.tables.contains("work_logs"))
+    #expect(upgradedTablesAndIndexes.indexes.contains("idx_work_logs_profile_date_active"))
 
     let indexSQL = try upgraded.reader.read { db in
         try String.fetchOne(

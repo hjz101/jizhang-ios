@@ -126,6 +126,8 @@ public struct SnapshotExportPayload: Codable, Sendable, Equatable {
     public let salaryRecords: [SalaryRecord]
     public let budgets: [Budget]
     public let recurringRules: [RecurringRuleSnapshot]
+    public let workProfiles: [WorkProfile]?
+    public let workLogs: [WorkLog]?
 
     private enum CodingKeys: String, CodingKey {
         case ledgers
@@ -139,6 +141,8 @@ public struct SnapshotExportPayload: Codable, Sendable, Equatable {
         case salaryRecords = "salary_records"
         case budgets
         case recurringRules = "recurring_rules"
+        case workProfiles = "work_profiles"
+        case workLogs = "work_logs"
     }
 }
 
@@ -218,7 +222,9 @@ public enum BackupService {
                     salaryProfiles: SalaryProfile.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
                     salaryRecords: SalaryRecord.order(Column("year_month").asc, Column("id").asc).fetchAll(rawDB),
                     budgets: Budget.order(Column("year_month").asc, Column("id").asc).fetchAll(rawDB),
-                    recurringRules: RecurringRuleSnapshot.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB)
+                    recurringRules: RecurringRuleSnapshot.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
+                    workProfiles: WorkProfile.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
+                    workLogs: WorkLog.order(Column("work_date").asc, Column("created_at").asc, Column("id").asc).fetchAll(rawDB)
                 )
                 let schemaVersion = try fetchAppSchemaVersion(in: rawDB)
                 let ledgerCount = try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM ledgers WHERE deleted_at IS NULL") ?? 0

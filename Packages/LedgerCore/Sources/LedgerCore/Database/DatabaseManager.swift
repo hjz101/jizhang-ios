@@ -798,6 +798,67 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        // Local-only Phase 4 tables; intentionally excluded from SyncableEntityType / sync_outbox.
+        migrator.registerMigration("v5_work_hours_ledger") { db in
+            try db.execute(sql: """
+                CREATE TABLE work_profiles (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    name TEXT NOT NULL,
+                    pay_mode TEXT NOT NULL CHECK (pay_mode IN ('monthly', 'hourly')),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    monthly_salary_minor INTEGER NULL CHECK (monthly_salary_minor IS NULL OR monthly_salary_minor > 0),
+                    standard_monthly_minutes INTEGER NOT NULL DEFAULT 10440 CHECK (standard_monthly_minutes > 0),
+                    hourly_rate_minor INTEGER NULL CHECK (hourly_rate_minor IS NULL OR hourly_rate_minor > 0),
+                    default_regular_minutes INTEGER NOT NULL DEFAULT 480 CHECK (default_regular_minutes > 0 AND default_regular_minutes <= 1440),
+                    default_overtime_multiplier_bps INTEGER NOT NULL DEFAULT 0 CHECK (default_overtime_multiplier_bps IN (0, 100, 150, 200, 300)),
+                    default_account_id TEXT NULL REFERENCES accounts(id),
+                    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    CHECK (
+                        (pay_mode = 'monthly' AND monthly_salary_minor IS NOT NULL)
+                        OR (pay_mode = 'hourly' AND hourly_rate_minor IS NOT NULL)
+                    )
+                );
+
+                CREATE INDEX idx_work_profiles_ledger_active_sort
+                    ON work_profiles(ledger_id, is_active, sort_order, created_at, id);
+
+                CREATE TABLE work_logs (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    profile_id TEXT NOT NULL REFERENCES work_profiles(id),
+                    work_date TEXT NOT NULL,
+                    is_rest_day INTEGER NOT NULL DEFAULT 0 CHECK (is_rest_day IN (0, 1)),
+                    regular_minutes INTEGER NOT NULL DEFAULT 0 CHECK (regular_minutes >= 0 AND regular_minutes <= 1440),
+                    overtime_minutes INTEGER NOT NULL DEFAULT 0 CHECK (overtime_minutes >= 0 AND overtime_minutes <= 1440),
+                    overtime_multiplier_bps INTEGER NOT NULL DEFAULT 0 CHECK (overtime_multiplier_bps IN (0, 100, 150, 200, 300)),
+                    computed_earned_minor INTEGER NOT NULL DEFAULT 0 CHECK (computed_earned_minor >= 0),
+                    settled_transaction_id TEXT NULL REFERENCES transactions(id),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER NULL,
+                    CHECK (regular_minutes + overtime_minutes <= 1440),
+                    CHECK (is_rest_day = 0 OR (regular_minutes = 0 AND overtime_minutes = 0))
+                );
+
+                CREATE UNIQUE INDEX idx_work_logs_profile_date_active
+                    ON work_logs(profile_id, work_date)
+                    WHERE deleted_at IS NULL;
+
+                CREATE INDEX idx_work_logs_ledger_date
+                    ON work_logs(ledger_id, work_date);
+
+                CREATE INDEX idx_work_logs_settled_tx
+                    ON work_logs(settled_transaction_id)
+                    WHERE settled_transaction_id IS NOT NULL;
+                """)
+        }
+
         return migrator
     }
 }

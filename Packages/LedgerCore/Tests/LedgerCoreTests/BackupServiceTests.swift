@@ -20,6 +20,7 @@ import Testing
     let txRepo = TransactionRepository(database: db)
     let salaryRepo = SalaryRepository(database: db)
     let budgetRepo = BudgetRepository(database: db)
+    let workRepo = WorkLogRepository(database: db)
 
     let checking = try accountRepo.createAccount(
         CreateAccountInput(
@@ -106,6 +107,26 @@ import Testing
         )
     }
 
+    let workProfile = try workRepo.createProfile(
+        CreateWorkProfileInput(
+            ledgerID: ctx.ledgerID,
+            name: "研发主业",
+            payMode: .monthly,
+            monthlySalaryMinor: 1_740_000,
+            defaultOvertimeMultiplierBps: 150,
+            defaultAccountID: checking.id
+        )
+    )
+    let workLog = try workRepo.upsertLog(
+        UpsertWorkLogInput(
+            profileID: workProfile.id,
+            workDate: "2026-12-24",
+            regularMinutes: 480,
+            overtimeMinutes: 60,
+            note: "发版值班"
+        )
+    )
+
     let originalBalances = try accountRepo.listAccountBalances(ledgerID: ctx.ledgerID)
     let originalTxCount = try db.reader.read { rawDB in
         try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM transactions WHERE deleted_at IS NULL") ?? 0
@@ -137,6 +158,19 @@ import Testing
     #expect(snapshotPayload.salaryRecords.count == 1)
     #expect(snapshotPayload.budgets.count == 1)
     #expect(snapshotPayload.transactionSplits.count == 2)
+    #expect(snapshotPayload.workProfiles == [workProfile])
+    #expect(snapshotPayload.workLogs == [workLog])
+
+    // Pre-v5 JSON export without work_profiles / work_logs still decodes cleanly.
+    var legacySnapshotDict = try #require(
+        JSONSerialization.jsonObject(with: snapshotJSON) as? [String: Any]
+    )
+    legacySnapshotDict.removeValue(forKey: "work_profiles")
+    legacySnapshotDict.removeValue(forKey: "work_logs")
+    let legacySnapshotData = try JSONSerialization.data(withJSONObject: legacySnapshotDict)
+    let decodedLegacySnapshot = try JSONDecoder().decode(SnapshotExportPayload.self, from: legacySnapshotData)
+    #expect(decodedLegacySnapshot.workProfiles == nil)
+    #expect(decodedLegacySnapshot.workLogs == nil)
 
     // Pre-v4 JSON exports without anchor_day still decode cleanly.
     var legacyRuleJSON = try #require(
@@ -200,9 +234,14 @@ import Testing
         try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM transactions WHERE deleted_at IS NULL") ?? 0
     }
     let restoredSalaryCount = try restoredSalaryRepo.listSalaryRecords(ledgerID: ctx.ledgerID).count
+    let restoredWorkRepo = WorkLogRepository(database: db)
+    let restoredWorkProfiles = try restoredWorkRepo.listProfiles(ledgerID: ctx.ledgerID)
+    let restoredWorkLogs = try restoredWorkRepo.listLogs(profileID: workProfile.id)
     #expect(restoredBalances == originalBalances)
     #expect(restoredTxCount == originalTxCount)
     #expect(restoredSalaryCount == originalSalaryCount)
+    #expect(restoredWorkProfiles == [workProfile])
+    #expect(restoredWorkLogs == [workLog])
 }
 
 @Test func restoreRejectsTamperedOrMissingFilesWithoutTouchingLiveDB() throws {
