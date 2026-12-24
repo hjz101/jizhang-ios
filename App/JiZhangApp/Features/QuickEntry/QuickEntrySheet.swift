@@ -57,6 +57,8 @@ struct QuickEntrySheet: View {
 
     @State private var splitDrafts: [SplitDraft] = []
     @State private var isShowingSplitEditor: Bool = false
+    @State private var isShowingNaturalLanguageSheet: Bool = false
+    @State private var shouldDismissAfterNaturalLanguageSave: Bool = false
 
     // Refund state
     @State private var selectedRefundParentID: UUID?
@@ -325,9 +327,44 @@ struct QuickEntrySheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+                if !isEditing {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            focusedField = nil
+                            isShowingNaturalLanguageSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                    .font(.caption.weight(.semibold))
+                                Text("一句话速记")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule()
+                                    .fill(environment.themeAccent.accentColor(for: colorScheme).opacity(0.14))
+                            )
+                            .foregroundStyle(environment.themeAccent.accentColor(for: colorScheme))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isSaving)
+                    }
+                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("完成") { focusedField = nil }
+                }
+            }
+            .sheet(isPresented: $isShowingNaturalLanguageSheet, onDismiss: {
+                if shouldDismissAfterNaturalLanguageSave {
+                    shouldDismissAfterNaturalLanguageSave = false
+                    dismiss()
+                }
+            }) {
+                NaturalLanguageEntrySheet {
+                    onSaved?()
+                    shouldDismissAfterNaturalLanguageSave = true
                 }
             }
             .sheet(isPresented: $isShowingSplitEditor) {

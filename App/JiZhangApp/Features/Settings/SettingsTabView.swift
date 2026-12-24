@@ -6,6 +6,7 @@ struct SettingsTabView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var activeLedger: Ledger?
+    @State private var pendingInboxCount: Int = 0
     @State private var showLedgerSwitcher = false
     @State private var showSalaryProfile = false
     @State private var showSalarySlip = false
@@ -49,6 +50,10 @@ struct SettingsTabView: View {
                             salaryCard
                         }
 
+                        importAndRulesCard
+
+                        automationCard
+
                         dataSecurityCard
 
                         aboutCard
@@ -74,6 +79,9 @@ struct SettingsTabView: View {
                     currencyCode: activeLedger?.currencyCode ?? "CNY",
                     onMutated: nil
                 )
+            }
+            .onAppear {
+                loadActiveLedger()
             }
             .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)") {
                 loadActiveLedger()
@@ -314,6 +322,178 @@ struct SettingsTabView: View {
         }
     }
 
+    private var importAndRulesCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "账单导入与规则")
+
+            VStack(spacing: 0) {
+                NavigationLink {
+                    BillImportCenterView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "tray.and.arrow.down.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(accent.opacity(0.14))
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("账单导入中心")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("导入微信、支付宝、建行及通用表格账单")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Divider().padding(.leading, 60).opacity(0.55)
+
+                NavigationLink {
+                    MerchantRulesView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.indigo)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.indigo.opacity(0.14))
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("商户归类规则")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("管理精确、正则与关键词自动分类规则")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private var automationCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "自动化与智能解析")
+
+            VStack(spacing: 0) {
+                NavigationLink {
+                    PendingInboxView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "tray.full.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.orange.opacity(0.14))
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("待确认收件箱")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("核对 Apple Pay、短信与截图识别草稿")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        if pendingInboxCount > 0 {
+                            Text("\(pendingInboxCount)")
+                                .font(.caption2.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.orange))
+                        }
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Divider().padding(.leading, 60).opacity(0.55)
+
+                NavigationLink {
+                    AutomationSetupView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkles")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(accent.opacity(0.14))
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自动化与智能解析")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("快捷指令指引、本地测试台、端侧 AI 与 BYOK")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
     private var dataSecurityCard: some View {
         let coordinator = environment.externalBackupCoordinator
         let statusColor: Color = coordinator.isBookmarkStale
@@ -399,6 +579,11 @@ struct SettingsTabView: View {
     private func loadActiveLedger() {
         if let ledgers = try? environment.ledgerRepository.listLedgers() {
             activeLedger = ledgers.first(where: { $0.id == environment.activeLedgerID }) ?? ledgers.first
+        }
+        if let ledgerID = activeLedger?.id {
+            pendingInboxCount = (try? environment.pendingInboxRepository.pendingCount(ledgerID: ledgerID)) ?? 0
+        } else {
+            pendingInboxCount = 0
         }
     }
 }
