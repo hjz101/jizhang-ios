@@ -21,6 +21,10 @@ struct AssetsTabView: View {
     @State private var showSalarySlip = false
     @State private var showSalaryProfile = false
     @State private var calibratedSnapshot: AccountBalanceSnapshot?
+    @State private var activeWorkProfileCount: Int = 0
+    @State private var primaryWorkProfile: WorkProfile?
+    @State private var primaryWorkSummary: MonthlyWorkSummary?
+    @State private var primaryWorkTodayLog: WorkLog?
 
     private static let gregorianCalendar = Calendar(identifier: .gregorian)
 
@@ -70,6 +74,10 @@ struct AssetsTabView: View {
                         }
 
                         quickActionsRow
+
+                        if activeLedger?.kind == .personal {
+                            workHoursCard
+                        }
 
                         if let errorMessage {
                             Text(errorMessage)
@@ -438,6 +446,156 @@ struct AssetsTabView: View {
         }
     }
 
+    private var workHoursCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let expenseColor = environment.themeAccent.expenseColor(for: colorScheme)
+
+        return NavigationLink {
+            WorkHoursHomeView()
+        } label: {
+            if let profile = primaryWorkProfile {
+                let statusBadge: (text: String, color: Color) = {
+                    guard let todayLog = primaryWorkTodayLog else {
+                        return ("今日未打卡", .orange)
+                    }
+                    return todayLog.isRestDay ? ("今日休息", .teal) : ("今日已打卡", incomeColor)
+                }()
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "clock.badge.checkmark.fill")
+                            .font(.title3)
+                            .foregroundStyle(accent)
+                            .frame(width: 38, height: 38)
+                            .background(Circle().fill(accent.opacity(0.16)))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("工时与计薪")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(statusBadge.text)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(statusBadge.color)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(statusBadge.color.opacity(0.15)))
+                            }
+                            Text(
+                                activeWorkProfileCount > 1
+                                    ? "\(profile.name) 等 \(activeWorkProfileCount) 个项目"
+                                    : profile.name
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    if let summary = primaryWorkSummary {
+                        Divider().opacity(0.55)
+
+                        switch profile.payMode {
+                        case .monthly:
+                            let actualColor: Color = {
+                                guard let actual = summary.actualHourlyByProfileMinor else { return .secondary }
+                                return actual < summary.standardHourlyRateMinor ? expenseColor : incomeColor
+                            }()
+                            HStack(spacing: 10) {
+                                workHoursMetric(
+                                    title: "本月工时",
+                                    value: WorkHoursFormat.formatDurationDisplay(minutes: summary.totalLoggedMinutes),
+                                    valueColor: .primary
+                                )
+                                workHoursMetric(
+                                    title: "标准时薪",
+                                    value: Money.format(summary.standardHourlyRateMinor, currencyCode: profile.currencyCode),
+                                    valueColor: accent
+                                )
+                                workHoursMetric(
+                                    title: "实际时薪",
+                                    value: summary.actualHourlyByProfileMinor.map {
+                                        Money.format($0, currencyCode: profile.currencyCode)
+                                    } ?? "暂无打卡",
+                                    valueColor: actualColor
+                                )
+                            }
+                        case .hourly:
+                            HStack(spacing: 10) {
+                                workHoursMetric(
+                                    title: "本月工时",
+                                    value: WorkHoursFormat.formatDurationDisplay(minutes: summary.totalLoggedMinutes),
+                                    valueColor: .primary
+                                )
+                                workHoursMetric(
+                                    title: "本月应得",
+                                    value: Money.format(summary.totalEarnedMinor, currencyCode: profile.currencyCode),
+                                    valueColor: incomeColor
+                                )
+                                workHoursMetric(
+                                    title: "待结金额",
+                                    value: Money.format(summary.unsettledEarnedMinor, currencyCode: profile.currencyCode),
+                                    valueColor: summary.unsettledEarnedMinor > 0 ? .orange : .secondary
+                                )
+                            }
+                        }
+                    }
+                }
+                .liquidGlassTintedCard(tint: accent, padding: 14, cornerRadius: 22)
+            } else {
+                HStack(spacing: 12) {
+                    Image(systemName: "clock.badge.plus")
+                        .font(.title3)
+                        .foregroundStyle(accent)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(accent.opacity(0.16)))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("工时与计薪")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("设置月薪或小时工项目，每日打卡自动算时薪与结薪")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Text("去设置")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(accent)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .liquidGlassTintedCard(tint: accent, padding: 14, cornerRadius: 22)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func workHoursMetric(title: String, value: String, valueColor: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.footnote.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(valueColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func quickActionButton(
         _ title: String,
         systemImage: String,
@@ -685,6 +843,37 @@ struct AssetsTabView: View {
                 creditCardSummaries = summaries
             } else {
                 creditCardSummaries = [:]
+            }
+            if ledger?.kind == .personal {
+                let activeProfiles = try environment.workLogRepository.listProfiles(
+                    ledgerID: ledgerID,
+                    includeInactive: false
+                )
+                activeWorkProfileCount = activeProfiles.count
+                if let profile = activeProfiles.first {
+                    primaryWorkProfile = profile
+                    let currentYM = WorkHoursFormat.currentYearMonth()
+                    primaryWorkSummary = try? environment.workLogRepository.monthlySummary(
+                        profileID: profile.id,
+                        year: currentYM.year,
+                        month: currentYM.month
+                    )
+                    let today = WorkHoursFormat.todayWorkDate()
+                    primaryWorkTodayLog = try? environment.workLogRepository.listLogs(
+                        profileID: profile.id,
+                        fromDate: today,
+                        toDate: today
+                    ).first
+                } else {
+                    primaryWorkProfile = nil
+                    primaryWorkSummary = nil
+                    primaryWorkTodayLog = nil
+                }
+            } else {
+                activeWorkProfileCount = 0
+                primaryWorkProfile = nil
+                primaryWorkSummary = nil
+                primaryWorkTodayLog = nil
             }
             errorMessage = nil
         } catch {

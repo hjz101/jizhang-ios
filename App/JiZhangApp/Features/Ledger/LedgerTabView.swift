@@ -25,6 +25,13 @@ struct LedgerTabView: View {
         let recordID: UUID
     }
 
+    private struct WorkLogCheckInContext: Identifiable {
+        let id = UUID()
+        let ledgerID: UUID
+        let profiles: [WorkProfile]
+        let workDate: String
+    }
+
     @State private var selectedYear: Int
     @State private var selectedMonth: Int
 
@@ -32,6 +39,7 @@ struct LedgerTabView: View {
     @State private var summary: MonthlySummary?
     @State private var budgetPace: BudgetPace?
     @State private var needsSalarySlip: Bool = false
+    @State private var unloggedWorkProfiles: [WorkProfile] = []
     @State private var pendingInboxCount: Int = 0
     @State private var transactions: [TransactionDetail] = []
     @State private var categoriesByID: [UUID: LedgerCore.Category] = [:]
@@ -50,6 +58,7 @@ struct LedgerTabView: View {
     @State private var pendingQuickEntry: (EntryMode, TransactionDetail?, UUID?, TransactionDetail?)?
     @State private var pendingSalaryEditRecordID: UUID?
     @State private var salaryEditContext: SalaryEditContext?
+    @State private var workLogCheckInContext: WorkLogCheckInContext?
     @State private var pendingSalaryDeleteDetail: TransactionDetail?
     @State private var errorMessage: String?
 
@@ -146,6 +155,12 @@ struct LedgerTabView: View {
 
                         if pendingInboxCount > 0 {
                             pendingInboxBanner
+                        }
+
+                        if activeLedger?.kind == .personal,
+                           environment.workReminderEnabled,
+                           !unloggedWorkProfiles.isEmpty {
+                            workLogCheckInBanner
                         }
 
                         if isSearchActive {
@@ -255,6 +270,20 @@ struct LedgerTabView: View {
                     loadData()
                 }
             }
+            .sheet(item: $workLogCheckInContext) { context in
+                WorkLogCheckInSheet(
+                    ledgerID: context.ledgerID,
+                    profiles: context.profiles,
+                    initialProfileID: context.profiles.first?.id,
+                    initialWorkDate: context.workDate,
+                    onSaved: { _ in
+                        refreshWorkLogReminder()
+                    },
+                    onDeleted: {
+                        refreshWorkLogReminder()
+                    }
+                )
+            }
             .alert(
                 "确认删除工资单",
                 isPresented: Binding(
@@ -275,6 +304,13 @@ struct LedgerTabView: View {
             }
             .onAppear {
                 refreshPendingCount()
+                refreshWorkLogReminder()
+            }
+            .onChange(of: environment.activeLedgerID) { _, _ in
+                refreshWorkLogReminder()
+            }
+            .onChange(of: environment.workReminderEnabled) { _, _ in
+                refreshWorkLogReminder()
             }
             .task(id: queryTaskKey) {
                 loadData()
@@ -585,6 +621,55 @@ struct LedgerTabView: View {
         .buttonStyle(.plain)
     }
 
+    private var workLogCheckInBanner: some View {
+        let tint = environment.themeAccent.accentColor(for: colorScheme)
+        let count = unloggedWorkProfiles.count
+        let firstName = unloggedWorkProfiles.first?.name ?? "工时项目"
+
+        return Button {
+            guard let ledgerID = activeLedger?.id ?? Optional(environment.activeLedgerID),
+                  !unloggedWorkProfiles.isEmpty else {
+                return
+            }
+            workLogCheckInContext = WorkLogCheckInContext(
+                ledgerID: ledgerID,
+                profiles: unloggedWorkProfiles,
+                workDate: WorkHoursFormat.todayWorkDate()
+            )
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "clock.badge.exclamationmark")
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(tint.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(count > 1 ? "今日工时未打卡 (\(count))" : "今日工时未打卡")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                    Text(
+                        count > 1
+                            ? "\(firstName) 等 \(count) 个项目 · 轻点快速打卡或标记休息"
+                            : "\(firstName) · 轻点快速打卡或标记休息"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .liquidGlassTintedCard(tint: tint, padding: 14, cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
+    }
+
     private var salaryBanner: some View {
         let incomeTint = environment.themeAccent.incomeColor(for: colorScheme)
         return Button {
@@ -622,6 +707,31 @@ struct LedgerTabView: View {
         pendingInboxCount = (try? environment.pendingInboxRepository.pendingCount(ledgerID: ledgerID)) ?? 0
     }
 
+    private func refreshWorkLogReminder(for resolvedLedger: Ledger? = nil) {
+        guard environment.workReminderEnabled else {
+            unloggedWorkProfiles = []
+            return
+        }
+        let targetLedger: Ledger?
+        if let resolvedLedger, resolvedLedger.id == environment.activeLedgerID {
+            targetLedger = resolvedLedger
+        } else if let activeLedger, activeLedger.id == environment.activeLedgerID {
+            targetLedger = activeLedger
+        } else {
+            targetLedger = (try? environment.ledgerRepository.listLedgers())?
+                .first(where: { $0.id == environment.activeLedgerID })
+        }
+        guard let targetLedger, targetLedger.kind == .personal else {
+            unloggedWorkProfiles = []
+            return
+        }
+        let today = WorkHoursFormat.todayWorkDate()
+        unloggedWorkProfiles = (try? environment.workLogRepository.unloggedActiveProfiles(
+            ledgerID: targetLedger.id,
+            workDate: today
+        )) ?? []
+    }
+
     private func shiftMonth(by delta: Int) {
         let comps = DateComponents(year: selectedYear, month: selectedMonth + delta, day: 1)
         if let date = Self.gregorianCalendar.date(from: comps) {
@@ -647,6 +757,7 @@ struct LedgerTabView: View {
             guard let ledgerID = ledger?.id else { return }
 
             pendingInboxCount = try environment.pendingInboxRepository.pendingCount(ledgerID: ledgerID)
+            refreshWorkLogReminder(for: ledger)
 
             let allCategories = try environment.ledgerRepository.listCategories(
                 ledgerID: ledgerID,
