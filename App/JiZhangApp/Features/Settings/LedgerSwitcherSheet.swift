@@ -18,7 +18,6 @@ struct LedgerSwitcherSheet: View {
                     ForEach(ledgers) { ledger in
                         Button {
                             environment.activeLedgerID = ledger.id
-                            environment.notifyMutation()
                             dismiss()
                         } label: {
                             HStack(spacing: 12) {

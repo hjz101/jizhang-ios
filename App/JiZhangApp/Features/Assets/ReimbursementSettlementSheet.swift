@@ -282,6 +282,9 @@ struct ReimbursementSettlementSheet: View {
             statusMessage = "已成功核销 \(allocations.count) 笔报销"
             note = ""
             selectedIDs.removeAll()
+            for allocation in allocations {
+                amountTexts.removeValue(forKey: allocation.expenseID)
+            }
             loadData()
         } catch {
             errorMessage = friendlyAppError(error)

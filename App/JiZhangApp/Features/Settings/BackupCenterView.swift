@@ -9,19 +9,20 @@ extension UTType {
 struct BackupCenterView: View {
     @Environment(AppEnvironment.self) private var environment
 
-    @State private var showFolderImporter = false
-    @State private var showRestoreImporter = false
+    private enum ImportMode {
+        case bindFolder
+        case restoreBackup
+    }
+
+    @State private var showImporter = false
+    @State private var importMode: ImportMode = .bindFolder
     @State private var showUnbindConfirmation = false
 
-    @State private var showBackupExporter = false
-    @State private var backupExportDoc: BackupPackageDocument?
-    @State private var backupExportTempDir: URL?
-    @State private var backupExportName: String = "jizhang-backup"
-
-    @State private var showDataExporter = false
-    @State private var dataExportDoc: ExportDataDocument?
-    @State private var dataExportType: UTType = .commaSeparatedText
-    @State private var dataExportName: String = "jizhang-export"
+    @State private var showExporter = false
+    @State private var exportDocument: ExportItemDocument?
+    @State private var exportContentType: UTType = .jizhangBackup
+    @State private var exportFilename: String = "jizhang-backup"
+    @State private var exportSuccessMessage: String = "文件导出完成"
 
     @State private var pendingRestorePreview: PendingRestorePreview?
     @State private var statusMessage: String?
@@ -112,7 +113,8 @@ struct BackupCenterView: View {
                 }
 
                 Button {
-                    showFolderImporter = true
+                    importMode = .bindFolder
+                    showImporter = true
                 } label: {
                     Label(
                         coordinator.hasBoundFolder ? "重新绑定外部文件夹" : "绑定外部文件夹",
@@ -175,7 +177,8 @@ struct BackupCenterView: View {
 
             Section {
                 Button {
-                    showRestoreImporter = true
+                    importMode = .restoreBackup
+                    showImporter = true
                 } label: {
                     Label("从 .jizhangbackup 恢复数据", systemImage: "arrow.uturn.backward.circle.fill")
                 }
@@ -190,45 +193,27 @@ struct BackupCenterView: View {
         .navigationTitle("备份与恢复")
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(
-            isPresented: $showFolderImporter,
-            allowedContentTypes: [.folder],
+            isPresented: $showImporter,
+            allowedContentTypes: importMode == .bindFolder ? [.folder] : [.jizhangBackup, .package, .folder],
             allowsMultipleSelection: false
         ) { result in
-            handleFolderSelection(result)
-        }
-        .fileImporter(
-            isPresented: $showRestoreImporter,
-            allowedContentTypes: [.jizhangBackup, .package, .folder],
-            allowsMultipleSelection: false
-        ) { result in
-            handleRestoreSelection(result)
-        }
-        .fileExporter(
-            isPresented: $showBackupExporter,
-            document: backupExportDoc,
-            contentType: .jizhangBackup,
-            defaultFilename: backupExportName
-        ) { result in
-            cleanupBackupExportTemp()
-            switch result {
-            case .success:
-                statusMessage = "备份包导出完成"
-                errorMessage = nil
-            case .failure(let error):
-                if (error as NSError).code != NSUserCancelledError {
-                    errorMessage = friendlyAppError(error)
-                }
+            switch importMode {
+            case .bindFolder:
+                handleFolderSelection(result)
+            case .restoreBackup:
+                handleRestoreSelection(result)
             }
         }
         .fileExporter(
-            isPresented: $showDataExporter,
-            document: dataExportDoc,
-            contentType: dataExportType,
-            defaultFilename: dataExportName
+            isPresented: $showExporter,
+            document: exportDocument,
+            contentType: exportContentType,
+            defaultFilename: exportFilename
         ) { result in
+            exportDocument = nil
             switch result {
             case .success:
-                statusMessage = "文件导出完成"
+                statusMessage = exportSuccessMessage
                 errorMessage = nil
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError {
@@ -250,12 +235,13 @@ struct BackupCenterView: View {
             "确认恢复备份",
             isPresented: Binding(
                 get: { pendingRestorePreview != nil },
-                set: { if !$0 { cancelRestorePreview() } }
+                // Only clear presentation state here; deleting stagingDir in `set:` can race with confirmRestore.
+                set: { if !$0 { pendingRestorePreview = nil } }
             ),
             presenting: pendingRestorePreview
         ) { preview in
             Button("取消", role: .cancel) {
-                cancelRestorePreview()
+                cancelRestorePreview(preview)
             }
             Button("确认覆盖恢复", role: .destructive) {
                 confirmRestore(preview)
@@ -296,32 +282,27 @@ struct BackupCenterView: View {
     }
 
     private func prepareBackupExport() {
-        cleanupBackupExportTemp()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jizhang-export-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
         do {
-            let tempDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("jizhang-export-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
             let bundleURL = try BackupService.createSnapshot(
                 db: environment.databaseManager,
                 destinationFolder: tempDir
             )
-            backupExportTempDir = tempDir
-            backupExportName = bundleURL.deletingPathExtension().lastPathComponent
-            backupExportDoc = try BackupPackageDocument(bundleURL: bundleURL)
-            showBackupExporter = true
+            exportDocument = try ExportItemDocument(bundleURL: bundleURL)
+            exportContentType = .jizhangBackup
+            exportFilename = bundleURL.deletingPathExtension().lastPathComponent
+            exportSuccessMessage = "备份包导出完成"
+            showExporter = true
             errorMessage = nil
         } catch {
-            cleanupBackupExportTemp()
+            exportDocument = nil
             errorMessage = friendlyAppError(error)
         }
-    }
-
-    private func cleanupBackupExportTemp() {
-        if let tempDir = backupExportTempDir {
-            try? FileManager.default.removeItem(at: tempDir)
-            backupExportTempDir = nil
-        }
-        backupExportDoc = nil
     }
 
     private enum PlainExportFormat {
@@ -336,18 +317,20 @@ struct BackupCenterView: View {
             switch format {
             case .csv:
                 let data = try BackupService.exportCSV(db: environment.databaseManager, ledgerID: ledgerID)
-                dataExportType = .commaSeparatedText
-                dataExportName = "jizhang-\(dateTag)"
-                dataExportDoc = ExportDataDocument(data: data, contentType: .commaSeparatedText)
+                exportContentType = .commaSeparatedText
+                exportFilename = "jizhang-\(dateTag)"
+                exportDocument = ExportItemDocument(data: data)
             case .json:
                 let data = try BackupService.exportJSON(db: environment.databaseManager, ledgerID: ledgerID)
-                dataExportType = .json
-                dataExportName = "jizhang-\(dateTag)"
-                dataExportDoc = ExportDataDocument(data: data, contentType: .json)
+                exportContentType = .json
+                exportFilename = "jizhang-\(dateTag)"
+                exportDocument = ExportItemDocument(data: data)
             }
-            showDataExporter = true
+            exportSuccessMessage = "文件导出完成"
+            showExporter = true
             errorMessage = nil
         } catch {
+            exportDocument = nil
             errorMessage = friendlyAppError(error)
         }
     }
@@ -393,11 +376,9 @@ struct BackupCenterView: View {
         }
     }
 
-    private func cancelRestorePreview() {
-        if let preview = pendingRestorePreview {
-            try? FileManager.default.removeItem(at: preview.stagingDir)
-            pendingRestorePreview = nil
-        }
+    private func cancelRestorePreview(_ preview: PendingRestorePreview) {
+        pendingRestorePreview = nil
+        try? FileManager.default.removeItem(at: preview.stagingDir)
     }
 
     private func confirmRestore(_ preview: PendingRestorePreview) {
@@ -436,9 +417,9 @@ private struct PendingRestorePreview: Identifiable {
     let manifest: BackupManifest
 }
 
-private struct BackupPackageDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.jizhangBackup] }
-    static var writableContentTypes: [UTType] { [.jizhangBackup] }
+private struct ExportItemDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.jizhangBackup, .commaSeparatedText, .json] }
+    static var writableContentTypes: [UTType] { [.jizhangBackup, .commaSeparatedText, .json] }
 
     private enum Node: Sendable {
         case file(Data)
@@ -476,32 +457,15 @@ private struct BackupPackageDocument: FileDocument {
         self.root = try Node(fileWrapper: wrapper)
     }
 
+    init(data: Data) {
+        self.root = .file(data)
+    }
+
     init(configuration: ReadConfiguration) throws {
         self.root = try Node(fileWrapper: configuration.file)
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         root.makeFileWrapper()
-    }
-}
-
-private struct ExportDataDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.commaSeparatedText, .json] }
-
-    let data: Data
-    let contentType: UTType
-
-    init(data: Data, contentType: UTType) {
-        self.data = data
-        self.contentType = contentType
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        self.data = configuration.file.regularFileContents ?? Data()
-        self.contentType = configuration.contentType
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }
