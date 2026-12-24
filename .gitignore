@@ -3,3 +3,7 @@
 .superpowers/
 .build/
 .swiftpm/
+xcuserdata/
+DerivedData/
+*.xcuserstate
+*.moved-aside
