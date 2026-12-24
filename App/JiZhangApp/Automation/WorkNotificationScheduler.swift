@@ -116,21 +116,22 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
     ) -> [(dateString: String, components: DateComponents)] {
         guard horizonDays > 0, !weekdays.isEmpty else { return [] }
 
+        let gregorian = gregorianCalendar(matching: calendar)
         let clampedHour = min(max(hour, 0), 23)
         let clampedMinute = min(max(minute, 0), 59)
-        let todayStart = calendar.startOfDay(for: now)
+        let todayStart = gregorian.startOfDay(for: now)
 
         var results: [(dateString: String, components: DateComponents)] = []
         results.reserveCapacity(horizonDays)
 
         for offset in 0..<horizonDays {
-            guard let candidateDay = calendar.date(byAdding: .day, value: offset, to: todayStart) else {
+            guard let candidateDay = gregorian.date(byAdding: .day, value: offset, to: todayStart) else {
                 continue
             }
-            let weekday = calendar.component(.weekday, from: candidateDay)
+            let weekday = gregorian.component(.weekday, from: candidateDay)
             guard weekdays.contains(weekday) else { continue }
 
-            let dayParts = calendar.dateComponents([.year, .month, .day], from: candidateDay)
+            let dayParts = gregorian.dateComponents([.year, .month, .day], from: candidateDay)
             guard let year = dayParts.year,
                   let month = dayParts.month,
                   let day = dayParts.day else {
@@ -141,8 +142,8 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
             guard !completedDateStrings.contains(dateString) else { continue }
 
             var triggerComponents = DateComponents()
-            triggerComponents.calendar = calendar
-            triggerComponents.timeZone = calendar.timeZone
+            triggerComponents.calendar = gregorian
+            triggerComponents.timeZone = gregorian.timeZone
             triggerComponents.year = year
             triggerComponents.month = month
             triggerComponents.day = day
@@ -150,7 +151,7 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
             triggerComponents.minute = clampedMinute
             triggerComponents.second = 0
 
-            guard let fireDate = calendar.date(from: triggerComponents), fireDate > now else {
+            guard let fireDate = gregorian.date(from: triggerComponents), fireDate > now else {
                 continue
             }
 
@@ -258,6 +259,7 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
             .flatMap(UUID.init(uuidString:))
         let repository = WorkLogRepository(database: opened.database)
 
+        var didMutate = false
         do {
             if let personalLedgerID = try repository.resolvePersonalWorkLedgerID(
                 preferredLedgerID: preferredLedgerID ?? UUID()
@@ -267,7 +269,6 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
                     workDate: workDate
                 )
 
-                var didMutate = false
                 if markRestForAll {
                     for profile in unloggedProfiles {
                         _ = try repository.upsertLog(
@@ -295,14 +296,14 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
                     )
                     didMutate = true
                 }
-
-                if didMutate {
-                    AppEnvironment.recordExternalMutation(userDefaults: defaults)
-                    NotificationCenter.default.post(name: .jizhangExternalDataDidChange, object: nil)
-                }
             }
         } catch {
             logger.error("Failed to record work log from notification action: \(error.localizedDescription, privacy: .public)")
+        }
+
+        if didMutate {
+            AppEnvironment.recordExternalMutation(userDefaults: defaults)
+            NotificationCenter.default.post(name: .jizhangExternalDataDidChange, object: nil)
         }
 
         await rescheduleRollingWeekUsingStoredPreferences(
@@ -322,18 +323,14 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
         calendar: Calendar
     ) async {
         let center = UNUserNotificationCenter.current()
-        let pending = await center.pendingNotificationRequests()
-        let idsToRemove = pending
-            .map(\.identifier)
-            .filter { $0.hasPrefix(Self.identifierPrefix) }
-        if !idsToRemove.isEmpty {
-            center.removePendingNotificationRequests(withIdentifiers: idsToRemove)
+        guard enabled, !weekdays.isEmpty else {
+            await Self.removePendingWorkReminders(center: center)
+            return
         }
-
-        guard enabled, !weekdays.isEmpty else { return }
 
         let authStatus = await center.notificationSettings().authorizationStatus
         guard authStatus == .authorized || authStatus == .provisional || authStatus == .ephemeral else {
+            await Self.removePendingWorkReminders(center: center)
             return
         }
 
@@ -341,11 +338,15 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
             guard let personalLedgerID = try repository.resolvePersonalWorkLedgerID(
                 preferredLedgerID: preferredLedgerID ?? UUID()
             ) else {
+                await Self.removePendingWorkReminders(center: center)
                 return
             }
 
             let activeProfiles = try repository.listProfiles(ledgerID: personalLedgerID, includeInactive: false)
-            guard !activeProfiles.isEmpty else { return }
+            guard !activeProfiles.isEmpty else {
+                await Self.removePendingWorkReminders(center: center)
+                return
+            }
 
             let horizonDays = 7
             let candidateDates = Self.dateStrings(startingAt: now, horizonDays: horizonDays, calendar: calendar)
@@ -359,6 +360,8 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
                 horizonDays: horizonDays,
                 calendar: calendar
             )
+
+            await Self.removePendingWorkReminders(center: center)
 
             for item in scheduleItems {
                 let content = UNMutableNotificationContent()
@@ -414,20 +417,38 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
         return (enabled, hour, minute, weekdays)
     }
 
+    private static func removePendingWorkReminders(center: UNUserNotificationCenter) async {
+        let pending = await center.pendingNotificationRequests()
+        let idsToRemove = pending
+            .map(\.identifier)
+            .filter { $0.hasPrefix(identifierPrefix) }
+        if !idsToRemove.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: idsToRemove)
+        }
+    }
+
+    private static func gregorianCalendar(matching calendar: Calendar) -> Calendar {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        return gregorian
+    }
+
     private static func dateStrings(startingAt now: Date, horizonDays: Int, calendar: Calendar) -> [String] {
-        let todayStart = calendar.startOfDay(for: now)
+        let gregorian = gregorianCalendar(matching: calendar)
+        let todayStart = gregorian.startOfDay(for: now)
         var dates: [String] = []
         dates.reserveCapacity(horizonDays)
         for offset in 0..<horizonDays {
-            if let day = calendar.date(byAdding: .day, value: offset, to: todayStart) {
-                dates.append(dateString(for: day, calendar: calendar))
+            if let day = gregorian.date(byAdding: .day, value: offset, to: todayStart) {
+                dates.append(dateString(for: day, calendar: gregorian))
             }
         }
         return dates
     }
 
     private static func dateString(for date: Date, calendar: Calendar) -> String {
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        let gregorian = gregorianCalendar(matching: calendar)
+        let parts = gregorian.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", parts.year ?? 1970, parts.month ?? 1, parts.day ?? 1)
     }
 
