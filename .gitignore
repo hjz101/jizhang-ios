@@ -7,3 +7,5 @@ xcuserdata/
 DerivedData/
 *.xcuserstate
 *.moved-aside
+dist/
+*.ipa
