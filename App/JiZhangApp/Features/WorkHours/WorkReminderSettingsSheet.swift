@@ -46,10 +46,18 @@ struct WorkReminderSettingsSheet: View {
         )
     }
 
+    private var isNotificationAuthorized: Bool {
+        Self.isAuthorized(authStatus)
+    }
+
+    private static func isAuthorized(_ status: UNAuthorizationStatus) -> Bool {
+        status == .authorized || status == .provisional || status == .ephemeral
+    }
+
     private var upcomingSchedules: [(dateString: String, components: DateComponents)] {
         guard environment.workReminderEnabled,
               activeProfileCount > 0,
-              authStatus != .denied else {
+              isNotificationAuthorized else {
             return []
         }
         return WorkNotificationScheduler.computeScheduleDates(
@@ -277,6 +285,8 @@ struct WorkReminderSettingsSheet: View {
                     emptyPreviewRow(icon: "bell", text: "开启提醒后，将在此预览未来 7 天待触发日期。")
                 } else if authStatus == .denied {
                     emptyPreviewRow(icon: "bell.slash", text: "系统通知权限未开启，当前不会调度提醒。")
+                } else if !isNotificationAuthorized {
+                    emptyPreviewRow(icon: "bell.badge.slash", text: "通知尚未授权，授权后才会调度未来 7 天提醒。")
                 } else if activeProfileCount == 0 {
                     emptyPreviewRow(icon: "briefcase", text: "个人账本暂无活跃工作项目，新增项目后才会调度提醒。")
                 } else if environment.workReminderWeekdays.isEmpty {
@@ -384,11 +394,7 @@ struct WorkReminderSettingsSheet: View {
             defer { isUpdatingToggle = false }
             let status = await WorkNotificationScheduler.shared.requestAuthorization()
             authStatus = status
-            if status == .denied {
-                environment.workReminderEnabled = false
-            } else {
-                environment.workReminderEnabled = true
-            }
+            environment.workReminderEnabled = Self.isAuthorized(status)
             loadPreviewData()
             await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
         }

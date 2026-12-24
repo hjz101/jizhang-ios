@@ -20,6 +20,7 @@ struct WorkHoursHomeView: View {
 
     @State private var activeSheet: WorkHoursSheet?
     @State private var pendingDeleteProfile: WorkProfile?
+    @State private var pendingOverwriteQuickCheckIn: PendingQuickCheckInOverwrite?
     @State private var isMutating = false
     @State private var statusMessage: String?
     @State private var errorMessage: String?
@@ -210,6 +211,36 @@ struct WorkHoursHomeView: View {
                 Text("将删除项目「\(profile.name)」，该项目将不再出现在工时主页与提醒调度中；已入账的历史结薪收入不受影响。")
             }
         }
+        .alert(
+            "确认覆盖今日打卡",
+            isPresented: Binding(
+                get: { pendingOverwriteQuickCheckIn != nil },
+                set: { if !$0 { pendingOverwriteQuickCheckIn = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) {
+                pendingOverwriteQuickCheckIn = nil
+            }
+            Button("确认覆盖", role: .destructive) {
+                if let pending = pendingOverwriteQuickCheckIn,
+                   pending.existingLog.settledTransactionID == nil {
+                    quickCheckIn(
+                        profile: pending.profile,
+                        workDate: pending.workDate,
+                        isRestDay: pending.isRestDay
+                    )
+                }
+                pendingOverwriteQuickCheckIn = nil
+            }
+        } message: {
+            if let pending = pendingOverwriteQuickCheckIn {
+                Text(overwriteAlertMessage(for: pending))
+            }
+        }
+        .onChange(of: environment.activeLedgerID) { _, _ in
+            pendingOverwriteQuickCheckIn = nil
+            pendingDeleteProfile = nil
+        }
         .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)-\(displayYear)-\(displayMonth)") {
             loadData()
         }
@@ -283,6 +314,8 @@ struct WorkHoursHomeView: View {
                         let isSelected = profile.id == selectedProfile?.id
                         Button {
                             selectedProfileID = profile.id
+                            pendingOverwriteQuickCheckIn = nil
+                            pendingDeleteProfile = nil
                             errorMessage = nil
                             loadProfileDetail()
                         } label: {
@@ -605,7 +638,7 @@ struct WorkHoursHomeView: View {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
-                        quickCheckIn(profile: profile, workDate: today, isRestDay: false)
+                        requestQuickCheckIn(profile: profile, workDate: today, isRestDay: false)
                     } label: {
                         Label("正常打卡", systemImage: "checkmark.circle.fill")
                             .font(.caption.weight(.semibold))
@@ -620,7 +653,7 @@ struct WorkHoursHomeView: View {
                     .opacity((isTodaySettled || !profile.isActive) ? 0.55 : 1.0)
 
                     Button {
-                        quickCheckIn(profile: profile, workDate: today, isRestDay: true)
+                        requestQuickCheckIn(profile: profile, workDate: today, isRestDay: true)
                     } label: {
                         Label("今天休息", systemImage: "moon.zzz.fill")
                             .font(.caption.weight(.semibold))
@@ -893,6 +926,47 @@ struct WorkHoursHomeView: View {
         }
     }
 
+    private func requestQuickCheckIn(profile: WorkProfile, workDate: String, isRestDay: Bool) {
+        guard !isMutating, !environment.isDatabaseUnavailable, profile.isActive else { return }
+        if let existing = todayLog, existing.profileID == profile.id, existing.workDate == workDate {
+            guard existing.settledTransactionID == nil else { return }
+            pendingOverwriteQuickCheckIn = PendingQuickCheckInOverwrite(
+                profile: profile,
+                workDate: workDate,
+                isRestDay: isRestDay,
+                existingLog: existing
+            )
+            return
+        }
+        quickCheckIn(profile: profile, workDate: workDate, isRestDay: isRestDay)
+    }
+
+    private func overwriteAlertMessage(for pending: PendingQuickCheckInOverwrite) -> String {
+        let existing = pending.existingLog
+        let currentSummary: String
+        if existing.isRestDay {
+            currentSummary = "休息日"
+        } else {
+            var parts = ["正常 \(WorkHoursFormat.formatDurationDisplay(minutes: existing.regularMinutes))"]
+            if existing.overtimeMinutes > 0 {
+                parts.append(
+                    "加班 \(WorkHoursFormat.formatDurationDisplay(minutes: existing.overtimeMinutes))（\(WorkHoursFormat.overtimeLabel(for: existing.overtimeMultiplierBps))）"
+                )
+            } else if existing.overtimeMultiplierBps != pending.profile.defaultOvertimeMultiplierBps {
+                parts.append("倍率 \(WorkHoursFormat.overtimeLabel(for: existing.overtimeMultiplierBps))")
+            }
+            if let note = existing.note, !note.isEmpty {
+                parts.append("备注「\(note)」")
+            }
+            currentSummary = parts.joined(separator: "、")
+        }
+
+        let replacementSummary = pending.isRestDay
+            ? "休息日（0 小时）"
+            : "默认工时（\(WorkHoursFormat.formatDurationDisplay(minutes: pending.profile.defaultRegularMinutes))、无加班、倍率 \(WorkHoursFormat.overtimeLabel(for: pending.profile.defaultOvertimeMultiplierBps))）"
+        return "今日「\(pending.profile.name)」已记录：\(currentSummary)。确认覆盖为\(replacementSummary)吗？原有加班、倍率微调与备注将被替换。"
+    }
+
     private func quickCheckIn(profile: WorkProfile, workDate: String, isRestDay: Bool) {
         guard !isMutating, !environment.isDatabaseUnavailable else { return }
         isMutating = true
@@ -967,6 +1041,14 @@ struct WorkHoursHomeView: View {
 }
 
 // MARK: - Sheet Routing
+
+private struct PendingQuickCheckInOverwrite: Identifiable {
+    let id = UUID()
+    let profile: WorkProfile
+    let workDate: String
+    let isRestDay: Bool
+    let existingLog: WorkLog
+}
 
 private enum WorkHoursSheet: Identifiable {
     case createProfile(ledgerID: UUID)
