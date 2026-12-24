@@ -811,68 +811,127 @@ public struct TransactionRepository: Sendable {
                 "toMs": toMs
             ]
 
-            let splits = try TransactionSplit.fetchAll(
-                db,
-                sql: """
-                SELECT * FROM transaction_splits
-                WHERE ledger_id = :ledgerID
-                  AND deleted_at IS NULL
-                  AND transaction_id IN (\(parentIDsSQL))
-                ORDER BY created_at ASC, id ASC
-                """,
-                arguments: filterArgs
+            return try hydrateTransactionDetails(
+                in: db,
+                ledgerID: ledgerID,
+                transactions: transactions,
+                parentIDsSQL: parentIDsSQL,
+                filterArgs: filterArgs
             )
-            let splitsByTx = Dictionary(grouping: splits, by: \.transactionID)
+        }
+    }
 
-            // Fetch all active child refunds regardless of refund date window so net paid & pending stay exact.
-            let refunds = try Transaction.fetchAll(
+    public func fetchRecentExpenses(
+        ledgerID: UUID,
+        limit: Int = 30
+    ) throws -> [TransactionDetail] {
+        guard limit > 0 else { return [] }
+        return try database.reader.read { db in
+            let filterArgs: StatementArguments = [
+                "ledgerID": ledgerID.uuidString,
+                "limit": limit
+            ]
+            let transactions = try Transaction.fetchAll(
                 db,
                 sql: """
                 SELECT * FROM transactions
                 WHERE ledger_id = :ledgerID
-                  AND kind = 'refund'
                   AND deleted_at IS NULL
-                  AND parent_transaction_id IN (\(parentIDsSQL))
-                ORDER BY occurred_at ASC, created_at ASC, id ASC
+                  AND kind = 'expense'
+                ORDER BY occurred_at DESC, created_at DESC, id ASC
+                LIMIT :limit
                 """,
                 arguments: filterArgs
             )
-            var refundsByParent: [UUID: [Transaction]] = [:]
-            for refund in refunds {
-                guard let parentID = refund.parentTransactionID else { continue }
-                refundsByParent[parentID, default: []].append(refund)
-            }
+            guard !transactions.isEmpty else { return [] }
 
-            let links = try ReimbursementLink.fetchAll(
-                db,
-                sql: """
-                SELECT * FROM reimbursement_links
+            let parentIDsSQL = """
+                SELECT id FROM transactions
                 WHERE ledger_id = :ledgerID
                   AND deleted_at IS NULL
-                  AND (
-                      expense_transaction_id IN (\(parentIDsSQL))
-                      OR settlement_transaction_id IN (\(parentIDsSQL))
-                  )
-                ORDER BY created_at ASC, id ASC
-                """,
-                arguments: filterArgs
-            )
-            var linksByTx: [UUID: [ReimbursementLink]] = [:]
-            for link in links {
-                linksByTx[link.expenseTransactionID, default: []].append(link)
-                if link.settlementTransactionID != link.expenseTransactionID {
-                    linksByTx[link.settlementTransactionID, default: []].append(link)
-                }
-            }
+                  AND kind = 'expense'
+                ORDER BY occurred_at DESC, created_at DESC, id ASC
+                LIMIT :limit
+                """
 
-            return transactions.map { tx in
-                TransactionDetail(
-                    transaction: tx,
-                    splits: splitsByTx[tx.id] ?? [],
-                    refunds: refundsByParent[tx.id] ?? [],
-                    reimbursementLinks: linksByTx[tx.id] ?? []
-                )
+            return try hydrateTransactionDetails(
+                in: db,
+                ledgerID: ledgerID,
+                transactions: transactions,
+                parentIDsSQL: parentIDsSQL,
+                filterArgs: filterArgs
+            )
+        }
+    }
+
+    private func hydrateTransactionDetails(
+        in db: Database,
+        ledgerID: UUID,
+        transactions: [Transaction],
+        parentIDsSQL: String,
+        filterArgs: StatementArguments
+    ) throws -> [TransactionDetail] {
+        let splits = try TransactionSplit.fetchAll(
+            db,
+            sql: """
+            SELECT * FROM transaction_splits
+            WHERE ledger_id = :ledgerID
+              AND deleted_at IS NULL
+              AND transaction_id IN (\(parentIDsSQL))
+            ORDER BY created_at ASC, id ASC
+            """,
+            arguments: filterArgs
+        )
+        let splitsByTx = Dictionary(grouping: splits, by: \.transactionID)
+
+        // Fetch all active child refunds regardless of refund date window so net paid & pending stay exact.
+        let refunds = try Transaction.fetchAll(
+            db,
+            sql: """
+            SELECT * FROM transactions
+            WHERE ledger_id = :ledgerID
+              AND kind = 'refund'
+              AND deleted_at IS NULL
+              AND parent_transaction_id IN (\(parentIDsSQL))
+            ORDER BY occurred_at ASC, created_at ASC, id ASC
+            """,
+            arguments: filterArgs
+        )
+        var refundsByParent: [UUID: [Transaction]] = [:]
+        for refund in refunds {
+            guard let parentID = refund.parentTransactionID else { continue }
+            refundsByParent[parentID, default: []].append(refund)
+        }
+
+        let links = try ReimbursementLink.fetchAll(
+            db,
+            sql: """
+            SELECT * FROM reimbursement_links
+            WHERE ledger_id = :ledgerID
+              AND deleted_at IS NULL
+              AND (
+                  expense_transaction_id IN (\(parentIDsSQL))
+                  OR settlement_transaction_id IN (\(parentIDsSQL))
+              )
+            ORDER BY created_at ASC, id ASC
+            """,
+            arguments: filterArgs
+        )
+        var linksByTx: [UUID: [ReimbursementLink]] = [:]
+        for link in links {
+            linksByTx[link.expenseTransactionID, default: []].append(link)
+            if link.settlementTransactionID != link.expenseTransactionID {
+                linksByTx[link.settlementTransactionID, default: []].append(link)
             }
+        }
+
+        return transactions.map { tx in
+            TransactionDetail(
+                transaction: tx,
+                splits: splitsByTx[tx.id] ?? [],
+                refunds: refundsByParent[tx.id] ?? [],
+                reimbursementLinks: linksByTx[tx.id] ?? []
+            )
         }
     }
 

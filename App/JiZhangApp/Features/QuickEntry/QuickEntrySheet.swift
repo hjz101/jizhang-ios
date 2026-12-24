@@ -80,6 +80,17 @@ struct QuickEntrySheet: View {
     @State private var housingFundCompanyText: String = ""
     @State private var otherDeductionText: String = ""
 
+    private enum FocusedField: Hashable {
+        case reimbursable
+        case transferFee
+        case merchant
+        case note
+        case refundOffset
+        case other
+    }
+
+    @FocusState private var focusedField: FocusedField?
+    @State private var pendingWriteOffItem: PendingReimbursementItem?
     @State private var errorMessage: String?
     @State private var statusBanner: String?
     @State private var isSaving: Bool = false
@@ -189,19 +200,21 @@ struct QuickEntrySheet: View {
                 }
 
                 if usesKeypad {
-                    CalculatorKeypadView(
-                        expression: $expression,
-                        currencyCode: currencyCode,
-                        requirePositive: true,
-                        primaryActionTitle: mode == .refund ? "确认退款" : "完成",
-                        showSaveAnother: mode == .expense || mode == .income || mode == .transfer,
-                        isActionEnabled: !isSaving && !regularAccounts.isEmpty,
-                        onSaveAnother: { submit(dismissAfter: false) },
-                        onPrimaryAction: { submit(dismissAfter: true) }
-                    )
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                    .background(Color(.systemGroupedBackground))
+                    if focusedField == nil {
+                        CalculatorKeypadView(
+                            expression: $expression,
+                            currencyCode: currencyCode,
+                            requirePositive: true,
+                            primaryActionTitle: mode == .refund ? "确认退款" : "完成",
+                            showSaveAnother: mode == .expense || mode == .income || mode == .transfer,
+                            isActionEnabled: !isSaving && !regularAccounts.isEmpty,
+                            onSaveAnother: { submit(dismissAfter: false) },
+                            onPrimaryAction: { submit(dismissAfter: true) }
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                        .background(Color(.systemGroupedBackground))
+                    }
                 } else {
                     nonKeypadActionBar
                 }
@@ -212,6 +225,10 @@ struct QuickEntrySheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { focusedField = nil }
                 }
             }
             .sheet(isPresented: $isShowingSplitEditor) {
@@ -247,7 +264,24 @@ struct QuickEntrySheet: View {
                     "合计超过原支出 \(Money.format(info.limitMinor, currencyCode: currencyCode))。"
                 )
             }
+            .alert(
+                "剩余待报销转个人支出",
+                isPresented: Binding(
+                    get: { pendingWriteOffItem != nil },
+                    set: { if !$0 { pendingWriteOffItem = nil } }
+                ),
+                presenting: pendingWriteOffItem
+            ) { item in
+                Button("取消", role: .cancel) { pendingWriteOffItem = nil }
+                Button("确认转个人", role: .destructive) {
+                    pendingWriteOffItem = nil
+                    writeOffItem(item)
+                }
+            } message: { item in
+                Text("将剩余 \(Money.format(item.pendingMinor, currencyCode: currencyCode)) 待报销金额计入个人支出。")
+            }
             .onChange(of: mode) { _, newMode in
+                focusedField = nil
                 errorMessage = nil
                 statusBanner = nil
                 syncCategoryForMode(newMode)
@@ -350,6 +384,7 @@ struct QuickEntrySheet: View {
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
+                            .focused($focusedField, equals: .reimbursable)
                             .frame(width: 110)
                     }
                     .padding(.horizontal, 14)
@@ -363,9 +398,9 @@ struct QuickEntrySheet: View {
                     Divider().padding(.leading, 14)
                     dateRow
                     Divider().padding(.leading, 14)
-                    textInputRow(label: "商户", icon: "storefront", placeholder: "可选", text: $merchant)
+                    textInputRow(label: "商户", icon: "storefront", placeholder: "可选", text: $merchant, focus: .merchant)
                     Divider().padding(.leading, 14)
-                    textInputRow(label: "备注", icon: "note.text", placeholder: "可选", text: $note)
+                    textInputRow(label: "备注", icon: "note.text", placeholder: "可选", text: $note, focus: .note)
                 }
             }
             .cardContainerStyle(padding: 0)
@@ -405,6 +440,7 @@ struct QuickEntrySheet: View {
                     .keyboardType(.decimalPad)
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
+                    .focused($focusedField, equals: .transferFee)
                     .frame(width: 110)
             }
             .padding(.horizontal, 14)
@@ -494,6 +530,7 @@ struct QuickEntrySheet: View {
                                     .keyboardType(.decimalPad)
                                     .multilineTextAlignment(.trailing)
                                     .monospacedDigit()
+                                    .focused($focusedField, equals: .refundOffset)
                                     .frame(width: 110)
                             }
                             .padding(.horizontal, 14)
@@ -585,7 +622,7 @@ struct QuickEntrySheet: View {
                 Spacer()
 
                 Button("转个人") {
-                    writeOffItem(item)
+                    pendingWriteOffItem = item
                 }
                 .font(.caption.weight(.medium))
                 .buttonStyle(.bordered)
@@ -610,6 +647,7 @@ struct QuickEntrySheet: View {
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
                     .textFieldStyle(.roundedBorder)
+                    .focused($focusedField, equals: .other)
                     .frame(width: 120)
                 }
             }
@@ -709,6 +747,7 @@ struct QuickEntrySheet: View {
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
+                .focused($focusedField, equals: .other)
                 .frame(width: 120)
         }
         .padding(.horizontal, 14)
@@ -864,12 +903,19 @@ struct QuickEntrySheet: View {
             .frame(minHeight: 46)
     }
 
-    private func textInputRow(label: String, icon: String, placeholder: String, text: Binding<String>) -> some View {
+    private func textInputRow(
+        label: String,
+        icon: String,
+        placeholder: String,
+        text: Binding<String>,
+        focus: FocusedField = .note
+    ) -> some View {
         HStack {
             Label(label, systemImage: icon)
             Spacer()
             TextField(placeholder, text: text)
                 .multilineTextAlignment(.trailing)
+                .focused($focusedField, equals: focus)
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 46)
@@ -903,12 +949,10 @@ struct QuickEntrySheet: View {
             incomeCategories = try environment.ledgerRepository.listCategories(ledgerID: ledgerID, direction: .income)
             accounts = try environment.accountRepository.listAccountBalances(ledgerID: ledgerID).map(\.account)
 
-            let allTx = try environment.transactionRepository.fetchLedgerTransactions(
+            recentExpenses = try environment.transactionRepository.fetchRecentExpenses(
                 ledgerID: ledgerID,
-                fromMs: nil,
-                toMs: nil
+                limit: 30
             )
-            recentExpenses = Array(allTx.filter { $0.transaction.kind == .expense }.prefix(30))
             pendingReimbursements = try environment.transactionRepository.listPendingReimbursements(ledgerID: ledgerID)
 
             let validRegular = regularAccounts
@@ -946,8 +990,15 @@ struct QuickEntrySheet: View {
                 if !didLoadSalaryDefaults {
                     didLoadSalaryDefaults = true
                     if let profile {
-                        salaryAccountID = profile.salaryAccountID
-                        housingFundAccountID = profile.housingFundAccountID
+                        salaryAccountID = validRegular.contains(where: { $0.id == profile.salaryAccountID })
+                            ? profile.salaryAccountID
+                            : validRegular.first?.id
+                        if let fundID = profile.housingFundAccountID,
+                           validRegular.contains(where: { $0.id == fundID }) {
+                            housingFundAccountID = fundID
+                        } else {
+                            housingFundAccountID = nil
+                        }
                         if profile.baseSalaryMinor > 0 {
                             baseSalaryText = Self.plainAmount(from: profile.baseSalaryMinor)
                         }
@@ -973,8 +1024,17 @@ struct QuickEntrySheet: View {
                     } else if salaryAccountID == nil {
                         salaryAccountID = validRegular.first?.id
                     }
-                } else if salaryAccountID == nil {
-                    salaryAccountID = validRegular.first?.id
+                } else {
+                    if let currentSalaryID = salaryAccountID,
+                       !validRegular.contains(where: { $0.id == currentSalaryID }) {
+                        salaryAccountID = validRegular.first?.id
+                    } else if salaryAccountID == nil {
+                        salaryAccountID = validRegular.first?.id
+                    }
+                    if let currentFundID = housingFundAccountID,
+                       !validRegular.contains(where: { $0.id == currentFundID }) {
+                        housingFundAccountID = nil
+                    }
                 }
             }
         } catch {

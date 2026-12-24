@@ -19,6 +19,7 @@ struct LedgerTabView: View {
 
     @State private var inspectedDetail: TransactionDetail?
     @State private var pendingQuickEntry: (EntryMode, TransactionDetail?, UUID?)?
+    @State private var pendingSalaryDeleteDetail: TransactionDetail?
     @State private var errorMessage: String?
 
     private static let gregorianCalendar = Calendar(identifier: .gregorian)
@@ -135,7 +136,11 @@ struct LedgerTabView: View {
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(role: .destructive) {
-                                        deleteTransaction(detail.id)
+                                        if detail.transaction.kind == .salaryCredit && detail.transaction.salaryRecordID != nil {
+                                            pendingSalaryDeleteDetail = detail
+                                        } else {
+                                            deleteTransaction(detail)
+                                        }
                                     } label: {
                                         Label("删除", systemImage: "trash")
                                     }
@@ -202,6 +207,24 @@ struct LedgerTabView: View {
                         loadData()
                     }
                 )
+            }
+            .alert(
+                "确认删除工资单",
+                isPresented: Binding(
+                    get: { pendingSalaryDeleteDetail != nil },
+                    set: { if !$0 { pendingSalaryDeleteDetail = nil } }
+                ),
+                presenting: pendingSalaryDeleteDetail
+            ) { detail in
+                Button("取消", role: .cancel) {
+                    pendingSalaryDeleteDetail = nil
+                }
+                Button("删除整月工资单", role: .destructive) {
+                    pendingSalaryDeleteDetail = nil
+                    deleteTransaction(detail)
+                }
+            } message: { _ in
+                Text("删除后将移除本月整条工资单记录（含关联公积金入账），并同步更新账户余额。")
             }
             .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)-\(selectedYear)-\(selectedMonth)") {
                 loadData()
@@ -331,12 +354,20 @@ struct LedgerTabView: View {
         }
     }
 
-    private func deleteTransaction(_ id: UUID) {
+    private func deleteTransaction(_ detail: TransactionDetail) {
         do {
-            try environment.transactionRepository.softDeleteTransaction(
-                id: id,
-                actorID: environment.localUserID
-            )
+            let tx = detail.transaction
+            if tx.kind == .salaryCredit, let recordID = tx.salaryRecordID {
+                try environment.salaryRepository.softDeleteSalarySlip(
+                    recordID: recordID,
+                    actorID: environment.localUserID
+                )
+            } else {
+                try environment.transactionRepository.softDeleteTransaction(
+                    id: tx.id,
+                    actorID: environment.localUserID
+                )
+            }
             environment.notifyMutation()
             loadData()
         } catch {

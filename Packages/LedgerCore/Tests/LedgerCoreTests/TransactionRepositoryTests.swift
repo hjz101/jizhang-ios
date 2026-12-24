@@ -1013,3 +1013,100 @@ private func balanceMap(_ env: TestEnv, asOfMs: Int64? = nil) throws -> [UUID: I
     #expect(settlementDetail.reimbursementLinks.count == 1)
     #expect(settlementDetail.reimbursementLinks[0].expenseTransactionID == primaryExp.id)
 }
+
+@Test func fetchRecentExpensesLimitsOrdersIsolatesAndHydratesDetails() throws {
+    let env = try makeTestEnv()
+    let otherLedger = try env.ledgerRepo.createLedger(name: "其他账本", kind: .personal, ownerID: env.ctx.userID)
+    let otherAccount = try env.accountRepo.createAccount(
+        CreateAccountInput(ledgerID: otherLedger.id, name: "其他卡", type: .debitCard, actorID: env.ctx.userID)
+    )
+
+    let t1: Int64 = 1_700_000_001_000
+    let t2: Int64 = 1_700_000_002_000
+    let t3: Int64 = 1_700_000_003_000
+    let t4: Int64 = 1_700_000_004_000
+
+    let oldest = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: env.diningCategory.id,
+            amountMinor: 1_000,
+            occurredAtMs: t1,
+            actorID: env.ctx.userID
+        )
+    ).transaction
+    let middle = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            amountMinor: 10_000,
+            splits: [
+                SplitInput(categoryID: env.diningCategory.id, amountMinor: 6_000),
+                SplitInput(categoryID: env.shoppingCategory.id, amountMinor: 4_000)
+            ],
+            occurredAtMs: t2,
+            actorID: env.ctx.userID
+        )
+    ).transaction
+    let middleRefund = try env.txRepo.createRefund(
+        CreateRefundInput(
+            parentTransactionID: middle.id,
+            accountID: env.debit.id,
+            amountMinor: 2_000,
+            occurredAtMs: t4,
+            actorID: env.ctx.userID
+        )
+    )
+    let newest = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: env.diningCategory.id,
+            amountMinor: 3_000,
+            occurredAtMs: t3,
+            actorID: env.ctx.userID
+        )
+    ).transaction
+    let deletedExpense = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: env.diningCategory.id,
+            amountMinor: 5_000,
+            occurredAtMs: t4,
+            actorID: env.ctx.userID
+        )
+    ).transaction
+    try env.txRepo.softDeleteTransaction(id: deletedExpense.id, actorID: env.ctx.userID)
+
+    // Non-expense rows and other-ledger expenses must be excluded.
+    _ = try env.txRepo.createIncome(
+        CreateIncomeInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            amountMinor: 20_000,
+            occurredAtMs: t4 + 1_000,
+            actorID: env.ctx.userID
+        )
+    )
+    _ = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: otherLedger.id,
+            accountID: otherAccount.id,
+            amountMinor: 9_000,
+            occurredAtMs: t4 + 2_000,
+            actorID: env.ctx.userID
+        )
+    )
+
+    let recentTwo = try env.txRepo.fetchRecentExpenses(ledgerID: env.ctx.ledgerID, limit: 2)
+    #expect(recentTwo.map(\.id) == [newest.id, middle.id])
+    #expect(recentTwo[1].splits.count == 2)
+    #expect(recentTwo[1].refunds.map(\.id) == [middleRefund.id])
+    #expect(recentTwo[1].netPaidMinor == 8_000)
+
+    let allExpenses = try env.txRepo.fetchRecentExpenses(ledgerID: env.ctx.ledgerID, limit: 10)
+    #expect(allExpenses.map(\.id) == [newest.id, middle.id, oldest.id])
+    #expect(try env.txRepo.fetchRecentExpenses(ledgerID: env.ctx.ledgerID, limit: 0).isEmpty)
+}

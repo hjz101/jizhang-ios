@@ -184,7 +184,11 @@ struct TransactionDetailSheet: View {
                     deleteTransaction()
                 }
             } message: {
-                Text("删除后将从账本统计中移除，并同步更新账户余额。")
+                if tx.kind == .salaryCredit && tx.salaryRecordID != nil {
+                    Text("删除后将移除本月整条工资单记录（含关联公积金入账），并同步更新账户余额。")
+                } else {
+                    Text("删除后将从账本统计中移除，并同步更新账户余额。")
+                }
             }
             .alert("剩余待报销转个人支出", isPresented: $isConfirmingWriteOff) {
                 Button("取消", role: .cancel) {}
@@ -268,10 +272,17 @@ struct TransactionDetailSheet: View {
 
     private func deleteTransaction() {
         do {
-            try environment.transactionRepository.softDeleteTransaction(
-                id: tx.id,
-                actorID: environment.localUserID
-            )
+            if tx.kind == .salaryCredit, let recordID = tx.salaryRecordID {
+                try environment.salaryRepository.softDeleteSalarySlip(
+                    recordID: recordID,
+                    actorID: environment.localUserID
+                )
+            } else {
+                try environment.transactionRepository.softDeleteTransaction(
+                    id: tx.id,
+                    actorID: environment.localUserID
+                )
+            }
             environment.notifyMutation()
             onMutated()
             dismiss()
