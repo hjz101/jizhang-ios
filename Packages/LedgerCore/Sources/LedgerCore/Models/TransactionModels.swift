@@ -188,3 +188,408 @@ public struct Transaction: Codable, FetchableRecord, PersistableRecord, Sendable
         case syncVersion = "sync_version"
     }
 }
+
+public struct TransactionSplit: Codable, FetchableRecord, PersistableRecord, Sendable, Equatable, Identifiable {
+    public static let databaseTableName = "transaction_splits"
+
+    public static func databaseUUIDEncodingStrategy(for column: String) -> DatabaseUUIDEncodingStrategy {
+        .uppercaseString
+    }
+
+    public var id: UUID
+    public var ledgerID: UUID
+    public var transactionID: UUID
+    public var categoryID: UUID
+    public var amountMinor: Int64
+    public var reimbursableMinor: Int64
+    public var note: String?
+    public var createdBy: UUID
+    public var updatedBy: UUID
+    public var createdAt: Int64
+    public var updatedAt: Int64
+    public var deletedAt: Int64?
+    public var syncVersion: Int64
+
+    public init(
+        id: UUID = UUID(),
+        ledgerID: UUID,
+        transactionID: UUID,
+        categoryID: UUID,
+        amountMinor: Int64,
+        reimbursableMinor: Int64 = 0,
+        note: String? = nil,
+        createdBy: UUID,
+        updatedBy: UUID,
+        createdAt: Int64,
+        updatedAt: Int64,
+        deletedAt: Int64? = nil,
+        syncVersion: Int64 = 0
+    ) {
+        self.id = id
+        self.ledgerID = ledgerID
+        self.transactionID = transactionID
+        self.categoryID = categoryID
+        self.amountMinor = amountMinor
+        self.reimbursableMinor = reimbursableMinor
+        self.note = note
+        self.createdBy = createdBy
+        self.updatedBy = updatedBy
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+        self.syncVersion = syncVersion
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case ledgerID = "ledger_id"
+        case transactionID = "transaction_id"
+        case categoryID = "category_id"
+        case amountMinor = "amount_minor"
+        case reimbursableMinor = "reimbursable_minor"
+        case note
+        case createdBy = "created_by"
+        case updatedBy = "updated_by"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case deletedAt = "deleted_at"
+        case syncVersion = "sync_version"
+    }
+}
+
+public struct ReimbursementLink: Codable, FetchableRecord, PersistableRecord, Sendable, Equatable, Identifiable {
+    public static let databaseTableName = "reimbursement_links"
+
+    public static func databaseUUIDEncodingStrategy(for column: String) -> DatabaseUUIDEncodingStrategy {
+        .uppercaseString
+    }
+
+    public var id: UUID
+    public var ledgerID: UUID
+    public var settlementTransactionID: UUID
+    public var expenseTransactionID: UUID
+    public var settledMinor: Int64
+    public var createdBy: UUID
+    public var updatedBy: UUID
+    public var createdAt: Int64
+    public var updatedAt: Int64
+    public var deletedAt: Int64?
+    public var syncVersion: Int64
+
+    public init(
+        id: UUID = UUID(),
+        ledgerID: UUID,
+        settlementTransactionID: UUID,
+        expenseTransactionID: UUID,
+        settledMinor: Int64,
+        createdBy: UUID,
+        updatedBy: UUID,
+        createdAt: Int64,
+        updatedAt: Int64,
+        deletedAt: Int64? = nil,
+        syncVersion: Int64 = 0
+    ) {
+        self.id = id
+        self.ledgerID = ledgerID
+        self.settlementTransactionID = settlementTransactionID
+        self.expenseTransactionID = expenseTransactionID
+        self.settledMinor = settledMinor
+        self.createdBy = createdBy
+        self.updatedBy = updatedBy
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+        self.syncVersion = syncVersion
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case ledgerID = "ledger_id"
+        case settlementTransactionID = "settlement_transaction_id"
+        case expenseTransactionID = "expense_transaction_id"
+        case settledMinor = "settled_minor"
+        case createdBy = "created_by"
+        case updatedBy = "updated_by"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case deletedAt = "deleted_at"
+        case syncVersion = "sync_version"
+    }
+}
+
+public struct TransactionDetail: Sendable, Equatable, Identifiable {
+    public var id: UUID { transaction.id }
+    public let transaction: Transaction
+    public let splits: [TransactionSplit]
+    public let refunds: [Transaction]
+    public let reimbursementLinks: [ReimbursementLink]
+
+    public var totalRefundedMinor: Int64 {
+        refunds.reduce(0) { $0 + $1.amountMinor }
+    }
+
+    public var totalRefundReimbursableOffsetMinor: Int64 {
+        refunds.reduce(0) { $0 + $1.refundReimbursableOffsetMinor }
+    }
+
+    public var netPaidMinor: Int64 {
+        transaction.amountMinor - totalRefundedMinor
+    }
+
+    public var pendingReimbursableMinor: Int64 {
+        guard transaction.kind == .expense else { return 0 }
+        let remaining = transaction.reimbursableMinor
+            - transaction.reimbursedMinor
+            - transaction.writtenOffMinor
+            - totalRefundReimbursableOffsetMinor
+        return max(0, remaining)
+    }
+
+    public init(
+        transaction: Transaction,
+        splits: [TransactionSplit] = [],
+        refunds: [Transaction] = [],
+        reimbursementLinks: [ReimbursementLink] = []
+    ) {
+        self.transaction = transaction
+        self.splits = splits
+        self.refunds = refunds
+        self.reimbursementLinks = reimbursementLinks
+    }
+}
+
+public struct PendingReimbursementItem: Sendable, Equatable, Identifiable {
+    public var id: UUID { expense.id }
+    public let expense: Transaction
+    public let refundReimbursableOffsetMinor: Int64
+    public let pendingMinor: Int64
+
+    public init(expense: Transaction, refundReimbursableOffsetMinor: Int64, pendingMinor: Int64) {
+        self.expense = expense
+        self.refundReimbursableOffsetMinor = refundReimbursableOffsetMinor
+        self.pendingMinor = pendingMinor
+    }
+}
+
+public enum TransactionValidationError: Error, Sendable, Equatable {
+    case invalidAmount
+    case invalidSplitConfiguration
+    case splitSumMismatch(expected: Int64, actual: Int64)
+    case reimbursableExceedsAmount(amountMinor: Int64, reimbursableMinor: Int64)
+    case invalidTransferAccounts
+    case receivableAccountNotAllowed(accountID: UUID)
+    case ledgerNotFound(UUID)
+    case accountNotFound(UUID)
+    case categoryNotFound(UUID)
+    case categoryDirectionMismatch(categoryID: UUID, expected: CategoryDirection)
+    case transactionNotFound(UUID)
+    case crossLedgerReference(expectedLedgerID: UUID, entityID: UUID)
+    case invalidRefundTarget(UUID)
+    case overRefundRequiresConfirmation(
+        parentTransactionID: UUID,
+        existingRefundMinor: Int64,
+        requestedMinor: Int64,
+        limitMinor: Int64
+    )
+    case invalidReimbursableOffset(requestedMinor: Int64, maxAllowedMinor: Int64)
+    case emptyReimbursementAllocations
+    case duplicateReimbursementExpense(UUID)
+    case invalidReimbursementTarget(UUID)
+    case reimbursementExceedsPending(expenseID: UUID, requestedMinor: Int64, pendingMinor: Int64)
+    case invalidWriteOffTimestamp(writtenOffAtMs: Int64, expenseOccurredAtMs: Int64)
+    case invalidWriteOffAmount(requestedMinor: Int64, pendingMinor: Int64)
+    case cannotDeleteReferencedExpense(UUID)
+}
+
+public struct SplitInput: Sendable, Equatable {
+    public let categoryID: UUID
+    public let amountMinor: Int64
+    public let reimbursableMinor: Int64
+    public let note: String?
+
+    public init(
+        categoryID: UUID,
+        amountMinor: Int64,
+        reimbursableMinor: Int64 = 0,
+        note: String? = nil
+    ) {
+        self.categoryID = categoryID
+        self.amountMinor = amountMinor
+        self.reimbursableMinor = reimbursableMinor
+        self.note = note
+    }
+}
+
+public struct CreateExpenseInput: Sendable, Equatable {
+    public let ledgerID: UUID
+    public let accountID: UUID
+    public let categoryID: UUID?
+    public let amountMinor: Int64
+    public let reimbursableMinor: Int64
+    public let splits: [SplitInput]
+    public let occurredAtMs: Int64
+    public let merchant: String?
+    public let note: String?
+    public let tagsJSON: String?
+    public let actorID: UUID
+
+    public init(
+        ledgerID: UUID,
+        accountID: UUID,
+        categoryID: UUID? = nil,
+        amountMinor: Int64,
+        reimbursableMinor: Int64 = 0,
+        splits: [SplitInput] = [],
+        occurredAtMs: Int64,
+        merchant: String? = nil,
+        note: String? = nil,
+        tagsJSON: String? = nil,
+        actorID: UUID
+    ) {
+        self.ledgerID = ledgerID
+        self.accountID = accountID
+        self.categoryID = categoryID
+        self.amountMinor = amountMinor
+        self.reimbursableMinor = reimbursableMinor
+        self.splits = splits
+        self.occurredAtMs = occurredAtMs
+        self.merchant = merchant
+        self.note = note
+        self.tagsJSON = tagsJSON
+        self.actorID = actorID
+    }
+}
+
+public struct CreateIncomeInput: Sendable, Equatable {
+    public let ledgerID: UUID
+    public let accountID: UUID
+    public let categoryID: UUID?
+    public let amountMinor: Int64
+    public let occurredAtMs: Int64
+    public let merchant: String?
+    public let note: String?
+    public let tagsJSON: String?
+    public let actorID: UUID
+
+    public init(
+        ledgerID: UUID,
+        accountID: UUID,
+        categoryID: UUID? = nil,
+        amountMinor: Int64,
+        occurredAtMs: Int64,
+        merchant: String? = nil,
+        note: String? = nil,
+        tagsJSON: String? = nil,
+        actorID: UUID
+    ) {
+        self.ledgerID = ledgerID
+        self.accountID = accountID
+        self.categoryID = categoryID
+        self.amountMinor = amountMinor
+        self.occurredAtMs = occurredAtMs
+        self.merchant = merchant
+        self.note = note
+        self.tagsJSON = tagsJSON
+        self.actorID = actorID
+    }
+}
+
+public struct CreateTransferInput: Sendable, Equatable {
+    public let ledgerID: UUID
+    public let fromAccountID: UUID
+    public let toAccountID: UUID
+    public let amountMinor: Int64
+    public let feeMinor: Int64
+    public let occurredAtMs: Int64
+    public let note: String?
+    public let actorID: UUID
+
+    public init(
+        ledgerID: UUID,
+        fromAccountID: UUID,
+        toAccountID: UUID,
+        amountMinor: Int64,
+        feeMinor: Int64 = 0,
+        occurredAtMs: Int64,
+        note: String? = nil,
+        actorID: UUID
+    ) {
+        self.ledgerID = ledgerID
+        self.fromAccountID = fromAccountID
+        self.toAccountID = toAccountID
+        self.amountMinor = amountMinor
+        self.feeMinor = feeMinor
+        self.occurredAtMs = occurredAtMs
+        self.note = note
+        self.actorID = actorID
+    }
+}
+
+public struct CreateRefundInput: Sendable, Equatable {
+    public let parentTransactionID: UUID
+    public let parentSplitID: UUID?
+    public let accountID: UUID
+    public let amountMinor: Int64
+    public let reimbursableOffsetMinor: Int64?
+    public let allowOverRefund: Bool
+    public let occurredAtMs: Int64
+    public let note: String?
+    public let actorID: UUID
+
+    public init(
+        parentTransactionID: UUID,
+        parentSplitID: UUID? = nil,
+        accountID: UUID,
+        amountMinor: Int64,
+        reimbursableOffsetMinor: Int64? = nil,
+        allowOverRefund: Bool = false,
+        occurredAtMs: Int64,
+        note: String? = nil,
+        actorID: UUID
+    ) {
+        self.parentTransactionID = parentTransactionID
+        self.parentSplitID = parentSplitID
+        self.accountID = accountID
+        self.amountMinor = amountMinor
+        self.reimbursableOffsetMinor = reimbursableOffsetMinor
+        self.allowOverRefund = allowOverRefund
+        self.occurredAtMs = occurredAtMs
+        self.note = note
+        self.actorID = actorID
+    }
+}
+
+public struct ReimbursementAllocationInput: Sendable, Equatable {
+    public let expenseID: UUID
+    public let settledMinor: Int64
+
+    public init(expenseID: UUID, settledMinor: Int64) {
+        self.expenseID = expenseID
+        self.settledMinor = settledMinor
+    }
+}
+
+public struct SettleReimbursementsInput: Sendable, Equatable {
+    public let ledgerID: UUID
+    public let accountID: UUID
+    public let allocations: [ReimbursementAllocationInput]
+    public let occurredAtMs: Int64
+    public let note: String?
+    public let actorID: UUID
+
+    public init(
+        ledgerID: UUID,
+        accountID: UUID,
+        allocations: [ReimbursementAllocationInput],
+        occurredAtMs: Int64,
+        note: String? = nil,
+        actorID: UUID
+    ) {
+        self.ledgerID = ledgerID
+        self.accountID = accountID
+        self.allocations = allocations
+        self.occurredAtMs = occurredAtMs
+        self.note = note
+        self.actorID = actorID
+    }
+}
