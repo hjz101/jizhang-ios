@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum AppThemeAccent: String, CaseIterable, Identifiable, Sendable {
     case glacier
@@ -24,6 +25,28 @@ enum AppThemeAccent: String, CaseIterable, Identifiable, Sendable {
         case .sage: Color(hex: 0x1F7A63)
         case .amber: Color(hex: 0x9E7328)
         }
+    }
+
+    var dynamicTintColor: Color {
+        Color(uiColor: UIColor { traits in
+            let hex: UInt32
+            switch (self, traits.userInterfaceStyle == .dark) {
+            case (.glacier, false): hex = 0x2563EB
+            case (.glacier, true): hex = 0x60A5FA
+            case (.apricot, false): hex = 0xD97742
+            case (.apricot, true): hex = 0xE8925C
+            case (.sage, false): hex = 0x1F7A63
+            case (.sage, true): hex = 0x46B99B
+            case (.amber, false): hex = 0x9E7328
+            case (.amber, true): hex = 0xD8A84E
+            }
+            return UIColor(
+                red: CGFloat((hex >> 16) & 0xFF) / 255.0,
+                green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+                blue: CGFloat(hex & 0xFF) / 255.0,
+                alpha: 1.0
+            )
+        })
     }
 
     func accentColor(for colorScheme: ColorScheme) -> Color {
@@ -238,6 +261,10 @@ struct LiquidGlassBackground: View {
 }
 
 enum LedgerTheme {
+    static let colorTokens: [String] = [
+        "orange", "blue", "pink", "teal", "indigo", "red", "purple", "rose", "green", "yellow", "gray"
+    ]
+
     static func color(for token: String?) -> Color {
         switch token {
         case "orange": .orange

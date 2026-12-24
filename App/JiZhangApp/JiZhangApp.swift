@@ -21,7 +21,7 @@ struct JiZhangApp: App {
                 RootTabView()
                     .environment(environment)
                     .preferredColorScheme(environment.appearanceMode.colorScheme)
-                    .tint(environment.themeAccent.swatchColor)
+                    .tint(environment.themeAccent.dynamicTintColor)
                     .onChange(of: scenePhase) { _, newPhase in
                         if newPhase == .background, !environment.isDatabaseUnavailable {
                             environment.externalBackupCoordinator.performBackupIfNeeded(
