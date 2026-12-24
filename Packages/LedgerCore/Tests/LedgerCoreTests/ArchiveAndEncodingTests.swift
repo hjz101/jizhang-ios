@@ -139,7 +139,8 @@ private func makeRawStoreZip(
         "v1_initial_schema",
         "v2_external_unique_per_ledger",
         "v3_phase2_inbox_and_column_templates",
-        "v4_recurring_anchor_day"
+        "v4_recurring_anchor_day",
+        "v5_work_hours_ledger"
     ])
     #expect(upgradedInfo.tables.contains("pending_inbox_items"))
     #expect(upgradedInfo.tables.contains("bank_mapping_templates"))
@@ -208,8 +209,8 @@ private func makeRawStoreZip(
         }
     }
 
-    // Confirm Phase 2 local-only tables remain excluded from sync_outbox.
-    for privateType in ["pending_inbox_item", "bank_mapping_template"] {
+    // Confirm local-only tables remain excluded from sync_outbox.
+    for privateType in ["pending_inbox_item", "bank_mapping_template", "work_profile", "work_log"] {
         #expect(throws: DatabaseError.self) {
             try upgraded.writer.write { db in
                 try db.execute(

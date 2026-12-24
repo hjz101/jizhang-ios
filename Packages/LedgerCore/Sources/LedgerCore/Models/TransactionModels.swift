@@ -402,6 +402,7 @@ public enum TransactionValidationError: Error, Sendable, Equatable {
     case cannotDeleteReferencedExpense(UUID)
     case unsupportedEditKind(TransactionKind)
     case cannotModifyAmountsOnReferencedExpense(UUID)
+    case cannotModifySettledWorkIncome(UUID)
 }
 
 public struct SplitInput: Sendable, Equatable {

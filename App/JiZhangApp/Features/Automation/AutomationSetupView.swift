@@ -1,3 +1,4 @@
+import AppIntents
 import LedgerCore
 import PhotosUI
 import SwiftUI
@@ -5,6 +6,7 @@ import SwiftUI
 struct AutomationSetupView: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
 
     private enum TestBenchMode: String, CaseIterable, Identifiable {
         case bankSMS
@@ -39,6 +41,8 @@ struct AutomationSetupView: View {
     @State private var aiStatusMessage: String?
     @State private var aiErrorMessage: String?
     @State private var isUpdatingKeychain: Bool = false
+    @State private var bundledShortcuts: [URL] = []
+    @State private var shortcutActionMessage: String?
 
     private static let sampleCCBSMS = "【建设银行】您尾号1234的龙卡储蓄卡4月12日12:30消费支出人民币38.50元（星巴克），活期余额9876.50元。"
 
@@ -50,6 +54,8 @@ struct AutomationSetupView: View {
 
             ScrollView {
                 LazyVStack(spacing: 14) {
+                    shortcutsQuickLaunchSection
+
                     shortcutsGuideSection
 
                     testBenchSection
@@ -66,6 +72,7 @@ struct AutomationSetupView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             syncSettingsState()
+            bundledShortcuts = StagedBillImportStore.bundledSignedShortcuts()
         }
         .onChange(of: selectedPhotoItem) { _, newItem in
             guard let newItem else { return }
@@ -88,6 +95,128 @@ struct AutomationSetupView: View {
                     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 }
             }
+        }
+    }
+
+    // MARK: - Quick Launch Shortcuts Card
+
+    private var shortcutsQuickLaunchSection: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            GlassSectionHeader(
+                title: "一键打开苹果快捷指令",
+                trailing: "iOS 26 原生直达"
+            )
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "square.stack.3d.up.fill")
+                        .font(.title3)
+                        .foregroundStyle(accent)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(accent.opacity(0.15)))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("快捷指令动作集合")
+                            .font(.subheadline.weight(.semibold))
+                        Text("免签名、100% 离线可用，直达记账全部 4 个快捷指令。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                ShortcutsLink()
+                    .frame(maxWidth: .infinity)
+
+                Divider().opacity(0.5)
+
+                if !bundledShortcuts.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("已内置签名快捷指令模板")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+
+                        ForEach(bundledShortcuts, id: \.path) { shortcutURL in
+                            HStack(spacing: 10) {
+                                Label(
+                                    shortcutURL.deletingPathExtension().lastPathComponent,
+                                    systemImage: "sparkles"
+                                )
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+
+                                Spacer()
+
+                                ShareLink(item: shortcutURL) {
+                                    Text("导入 / 分享")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(accent)
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 30)
+                                }
+                                .buttonStyle(.plain)
+                                .glassEffect(.regular.interactive(), in: .capsule)
+                            }
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("未内置已签名 .shortcut 模板（iOS 15+ 拒绝未签名文件）。可在已登录 iCloud 的 Mac 上运行：")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("scripts/build_signed_shortcuts.sh")
+                            .font(.caption2.monospaced())
+                            .textSelection(.enabled)
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.04))
+                            )
+                    }
+                }
+
+                Divider().opacity(0.5)
+
+                GlassEffectContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button {
+                            openShortcutsAutomation()
+                        } label: {
+                            Label("打开快捷指令自动化", systemImage: "arrow.up.forward.app.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 38)
+                                .background(Capsule().fill(accent))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            UIPasteboard.general.string = "95533"
+                            shortcutActionMessage = "已复制建行短信发件人号码 95533"
+                        } label: {
+                            Label("复制 95533", systemImage: "doc.on.doc")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(accent)
+                                .padding(.horizontal, 14)
+                                .frame(height: 38)
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                    }
+                }
+
+                if let shortcutActionMessage {
+                    Label(shortcutActionMessage, systemImage: "checkmark.circle.fill")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(environment.themeAccent.incomeColor(for: colorScheme))
+                }
+            }
+            .cardContainerStyle(padding: 16, cornerRadius: 22)
         }
     }
 
@@ -139,6 +268,20 @@ struct AutomationSetupView: View {
                     "将动作中的「支付截图」参数连接为上一步的「截屏」。",
                     "在系统「设置 → 辅助功能 → 触控 → 轻点背面」或「操作按钮」中绑定该快捷指令。",
                     "支付完成页触发后，本地 Vision OCR 会离线识别金额、商户与卡号，写入待确认收件箱。"
+                ]
+            )
+
+            guideCard(
+                step: "4",
+                title: "快捷指令智能导入账单文件",
+                icon: "tray.and.arrow.down.fill",
+                tint: .teal,
+                intentTitle: "智能导入账单文件",
+                steps: [
+                    "在「快捷指令」新建快捷指令，添加「选择文件」或开启「在共享表单中显示」接收微信/支付宝/建行账单。",
+                    "添加动作「智能导入账单文件」，将「账单文件」参数连接为上一步的文件（支持 ZIP/CSV/XLSX/PDF）。",
+                    "运行后将自动暂存至本机沙盒并打开「账单导入中心」，无需手动再选文件。",
+                    "加密 ZIP 会自动弹出解压密码输入框，未知表格自动进入通用列映射，已知账单直接去重预览。"
                 ]
             )
         }
@@ -647,6 +790,15 @@ struct AutomationSetupView: View {
     }
 
     // MARK: - Actions
+
+    private func openShortcutsAutomation() {
+        guard let automationURL = URL(string: "shortcuts://create-automation") else { return }
+        openURL(automationURL) { accepted in
+            if !accepted, let fallbackURL = URL(string: "shortcuts://") {
+                openURL(fallbackURL)
+            }
+        }
+    }
 
     private func syncSettingsState() {
         let config = environment.byokConfiguration

@@ -740,7 +740,18 @@ public struct TransactionRepository: Sendable {
                     )
                 }
 
-            case .income, .transfer, .salaryCredit, .balanceAdjustment:
+            case .income:
+                try db.execute(
+                    sql: """
+                    UPDATE work_logs
+                    SET settled_transaction_id = NULL, updated_at = ?
+                    WHERE settled_transaction_id = ?
+                      AND deleted_at IS NULL
+                    """,
+                    arguments: [nowMs, tx.id.uuidString]
+                )
+
+            case .transfer, .salaryCredit, .balanceAdjustment:
                 break
             }
 
@@ -942,6 +953,18 @@ public struct TransactionRepository: Sendable {
             case .income:
                 guard input.amountMinor > 0 else {
                     throw TransactionValidationError.invalidAmount
+                }
+                let settledWorkLogCount = try WorkLog
+                    .filter(
+                        Column("settled_transaction_id") == tx.id.uuidString
+                            && Column("deleted_at") == nil
+                    )
+                    .fetchCount(db)
+                if settledWorkLogCount > 0 {
+                    guard input.amountMinor == tx.amountMinor,
+                          input.accountID == tx.accountID else {
+                        throw TransactionValidationError.cannotModifySettledWorkIncome(tx.id)
+                    }
                 }
                 let account = try fetchActiveAccount(in: db, ledgerID: tx.ledgerID, accountID: input.accountID)
                 if input.categoryID != tx.categoryID, let categoryID = input.categoryID {

@@ -11,6 +11,7 @@ struct SettingsTabView: View {
     @State private var showLedgerSwitcher = false
     @State private var showSalaryProfile = false
     @State private var showSalarySlip = false
+    @State private var showWorkReminderSettings = false
 
     private var backupStatusText: String {
         let coordinator = environment.externalBackupCoordinator
@@ -24,6 +25,22 @@ struct SettingsTabView: View {
             return days == 0 ? "今日已备份" : "\(days) 天前已备份"
         }
         return "尚未备份"
+    }
+
+    private var workReminderStatusText: String {
+        guard environment.workReminderEnabled else { return "未开启" }
+        let timeText = String(format: "%02d:%02d", environment.workReminderHour, environment.workReminderMinute)
+        let weekdays = environment.workReminderWeekdays
+        if weekdays.isEmpty {
+            return "未选星期"
+        }
+        if weekdays == Set(1...7) {
+            return "每日 \(timeText)"
+        }
+        if weekdays == Set(2...6) {
+            return "工作日 \(timeText)"
+        }
+        return "每周\(weekdays.count)天 \(timeText)"
     }
 
     private var appVersionText: String {
@@ -80,6 +97,9 @@ struct SettingsTabView: View {
                     currencyCode: activeLedger?.currencyCode ?? "CNY",
                     onMutated: nil
                 )
+            }
+            .sheet(isPresented: $showWorkReminderSettings) {
+                WorkReminderSettingsSheet()
             }
             .onAppear {
                 loadActiveLedger()
@@ -526,6 +546,47 @@ struct SettingsTabView: View {
                         }
 
                         Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Divider().padding(.leading, 60).opacity(0.55)
+
+                Button {
+                    showWorkReminderSettings = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "bell.badge.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.teal)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.teal.opacity(0.14))
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("工时打卡提醒")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("本地防打扰调度，当日打卡后自动跳过")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Text(workReminderStatusText)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(environment.workReminderEnabled ? accent : .secondary)
 
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))

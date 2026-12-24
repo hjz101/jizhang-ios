@@ -1999,6 +1999,7 @@ struct QuickEntrySheet: View {
             case .cannotDeleteReferencedExpense: return "该支出有关联退款或报销记录，请先删除关联记录"
             case .unsupportedEditKind: return "此类流水不支持在此直接编辑"
             case .cannotModifyAmountsOnReferencedExpense: return "此账单已有关联退款或报销，不可修改金额、账户、拆单或待报销金额"
+            case .cannotModifySettledWorkIncome: return "该收入已关联工时结薪，不可修改金额或账户；如需调整请先删除此笔结薪收入"
             case .invalidReimbursableOffset(_, let maxAllowed):
                 return "抵扣待报销金额不能超过 \(Money.format(maxAllowed))"
             default: return "数据校验未通过（\(txError)）"
