@@ -200,13 +200,24 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
             }
 
             let effectiveCursor = pullResult.nextCursor ?? existingCursor?.cursor
-            let cursorRecord = SyncCursor(
-                ledgerID: ledgerID,
-                adapterID: adapter.adapterID,
-                cursor: effectiveCursor,
-                updatedAt: syncedAt
-            )
-            try cursorRecord.save(db)
+            let ledgerExists = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM ledgers WHERE id = ?)",
+                arguments: [ledgerID.uuidString]
+            ) ?? false
+            let persistedCursor: String?
+            if ledgerExists {
+                let cursorRecord = SyncCursor(
+                    ledgerID: ledgerID,
+                    adapterID: adapter.adapterID,
+                    cursor: effectiveCursor,
+                    updatedAt: syncedAt
+                )
+                try cursorRecord.save(db)
+                persistedCursor = effectiveCursor
+            } else {
+                persistedCursor = nil
+            }
 
             return SyncCycleSummary(
                 pushedCount: finalPushedCount,
@@ -214,7 +225,7 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
                 appliedCount: appliedCount,
                 skippedCount: skippedCount,
                 conflictCount: conflictCount,
-                newCursor: effectiveCursor,
+                newCursor: persistedCursor,
                 syncedAt: syncedAt
             )
         }
@@ -490,6 +501,8 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
             return ApplyResult(applied: 0, skipped: 1, conflicts: 0)
         }
 
+        try Self.validateForeignKeys(item.entity, expectedLedgerID: ledgerID, in: db)
+
         switch item.entity {
         case .ledger(let remote):
             return try applyRecord(remote, change: item.change, ledgerID: ledgerID, pushedEntityKeys: pushedEntityKeys, nowMs: nowMs, in: db)
@@ -507,7 +520,20 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
             // Local-only tables (`salary_records`, `import_batches`) never replicate across devices.
             remote.salaryRecordID = nil
             remote.importBatchID = nil
-            return try applyRecord(remote, change: item.change, ledgerID: ledgerID, pushedEntityKeys: pushedEntityKeys, nowMs: nowMs, in: db)
+            return try applyRecord(
+                remote,
+                change: item.change,
+                ledgerID: ledgerID,
+                pushedEntityKeys: pushedEntityKeys,
+                nowMs: nowMs,
+                in: db,
+                mergingLocalOnlyFields: { incoming, local in
+                    var merged = incoming
+                    merged.salaryRecordID = local.salaryRecordID
+                    merged.importBatchID = local.importBatchID
+                    return merged
+                }
+            )
         case .transactionSplit(let remote):
             return try applyRecord(remote, change: item.change, ledgerID: ledgerID, pushedEntityKeys: pushedEntityKeys, nowMs: nowMs, in: db)
         case .reimbursementLink(let remote):
@@ -521,7 +547,8 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
         ledgerID: UUID,
         pushedEntityKeys: Set<EntityKey>,
         nowMs: Int64,
-        in db: Database
+        in db: Database,
+        mergingLocalOnlyFields: ((T, T) -> T)? = nil
     ) throws -> ApplyResult {
         guard let local = try T.filter(Column("id") == remote.id.uuidString).fetchOne(db) else {
             try remote.insert(db)
@@ -570,7 +597,8 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
                 try conflict.insert(db)
             }
 
-            try remote.update(db)
+            let recordToSave = mergingLocalOnlyFields?(remote, local) ?? remote
+            try recordToSave.update(db)
             return ApplyResult(applied: 1, skipped: 0, conflicts: isConcurrent ? 1 : 0)
         } else {
             let conflict = SyncConflict(
@@ -585,6 +613,59 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
             )
             try conflict.insert(db)
             return ApplyResult(applied: 0, skipped: 1, conflicts: 1)
+        }
+    }
+
+    private static func validateForeignKeys(
+        _ entity: DecodedEntity,
+        expectedLedgerID: UUID,
+        in db: Database
+    ) throws {
+        switch entity {
+        case .ledger, .ledgerMember, .account:
+            break
+        case .category(let category):
+            try validateSameLedger(table: "categories", id: category.parentID, expectedLedgerID: expectedLedgerID, in: db)
+        case .budget(let budget):
+            try validateSameLedger(table: "categories", id: budget.categoryID, expectedLedgerID: expectedLedgerID, in: db)
+        case .recurringRule(let rule):
+            try validateSameLedger(table: "accounts", id: rule.accountID, expectedLedgerID: expectedLedgerID, in: db)
+            try validateSameLedger(table: "accounts", id: rule.counterpartyAccountID, expectedLedgerID: expectedLedgerID, in: db)
+            try validateSameLedger(table: "categories", id: rule.categoryID, expectedLedgerID: expectedLedgerID, in: db)
+        case .transaction(let tx):
+            try validateSameLedger(table: "accounts", id: tx.accountID, expectedLedgerID: expectedLedgerID, in: db)
+            try validateSameLedger(table: "accounts", id: tx.counterpartyAccountID, expectedLedgerID: expectedLedgerID, in: db)
+            try validateSameLedger(table: "categories", id: tx.categoryID, expectedLedgerID: expectedLedgerID, in: db)
+            try validateSameLedger(table: "transactions", id: tx.parentTransactionID, expectedLedgerID: expectedLedgerID, in: db)
+            try validateSameLedger(table: "transaction_splits", id: tx.parentSplitID, expectedLedgerID: expectedLedgerID, in: db)
+        case .transactionSplit(let split):
+            try validateSameLedger(table: "transactions", id: split.transactionID, expectedLedgerID: expectedLedgerID, in: db)
+            try validateSameLedger(table: "categories", id: split.categoryID, expectedLedgerID: expectedLedgerID, in: db)
+        case .reimbursementLink(let link):
+            try validateSameLedger(table: "transactions", id: link.settlementTransactionID, expectedLedgerID: expectedLedgerID, in: db)
+            try validateSameLedger(table: "transactions", id: link.expenseTransactionID, expectedLedgerID: expectedLedgerID, in: db)
+        }
+    }
+
+    private static func validateSameLedger(
+        table: String,
+        id: UUID?,
+        expectedLedgerID: UUID,
+        in db: Database
+    ) throws {
+        guard let id else { return }
+        guard let actualLedgerIDString = try String.fetchOne(
+            db,
+            sql: "SELECT ledger_id FROM \(table) WHERE id = ?",
+            arguments: [id.uuidString]
+        ) else {
+            return
+        }
+        guard let actualLedgerID = UUID(uuidString: actualLedgerIDString) else {
+            throw SyncEngineError.invalidPayload(entityType: table, entityID: id)
+        }
+        guard actualLedgerID == expectedLedgerID else {
+            throw SyncEngineError.crossLedgerMismatch(expected: expectedLedgerID, actual: actualLedgerID)
         }
     }
 

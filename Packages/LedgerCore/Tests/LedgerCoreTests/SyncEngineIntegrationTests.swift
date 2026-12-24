@@ -760,3 +760,154 @@ private func balancesByAccountID(_ db: DatabaseManager, ledgerID: UUID) throws -
     }
     #expect(leakedPersonalTxCount == 0)
 }
+
+@Test func partnerEditPreservesOriginatorLocalImportBatchID() async throws {
+    let dbA = try DatabaseManager.inMemory()
+    let dbB = try DatabaseManager.inMemory()
+    let syncA = SyncEngine(database: dbA)
+    let syncB = SyncEngine(database: dbB)
+    let relay = InMemorySyncRelay()
+    let adapterA = MockSyncAdapter(relay: relay, deviceID: "device-a", adapterID: "relay")
+    let adapterB = MockSyncAdapter(relay: relay, deviceID: "device-b", adapterID: "relay")
+
+    let userA = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+    let userB = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+    let ledger = try LedgerRepository(database: dbA).createLedger(name: "共享账本", kind: .sharedReserved, ownerID: userA)
+    let food = try #require(LedgerRepository(database: dbA).listCategories(ledgerID: ledger.id).first { $0.name == "餐饮" })
+    let card = try AccountRepository(database: dbA).createAccount(
+        CreateAccountInput(ledgerID: ledger.id, name: "联名卡", type: .debitCard, initialBalanceMinor: 50_000, actorID: userA)
+    )
+    let nowMs = makeUTCDateMs(year: 2026, month: 6, day: 20)
+    let batchID = UUID()
+    let importedTx = Transaction(
+        ledgerID: ledger.id,
+        kind: .expense,
+        amountMinor: 4_200,
+        occurredAt: nowMs,
+        accountID: card.id,
+        categoryID: food.id,
+        note: "原始备注",
+        importBatchID: batchID,
+        createdBy: userA,
+        updatedBy: userA,
+        createdAt: nowMs,
+        updatedAt: nowMs
+    )
+    try await dbA.writer.write { db in
+        try db.execute(
+            sql: """
+            INSERT INTO import_batches (
+                id, ledger_id, source_platform, file_name, imported_count, skipped_duplicate_count,
+                status, created_at, updated_at
+            ) VALUES (?, ?, 'wechat', 'wechat.csv', 1, 0, 'completed', ?, ?)
+            """,
+            arguments: [batchID.uuidString, ledger.id.uuidString, nowMs, nowMs]
+        )
+        try importedTx.insert(db)
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: importedTx.id,
+            ledgerID: ledger.id,
+            operation: .insert,
+            payloadJSON: try encodeSyncPayload(importedTx),
+            nowMs: nowMs
+        )
+    }
+
+    _ = try await syncA.sync(ledgerID: ledger.id, adapter: adapterA)
+    _ = try await syncB.sync(ledgerID: ledger.id, adapter: adapterB)
+
+    // Partner B edits the synced transaction (where B's importBatchID is nil) and pushes back.
+    _ = try TransactionRepository(database: dbB).updateTransaction(
+        UpdateTransactionInput(
+            transactionID: importedTx.id,
+            amountMinor: 4_200,
+            occurredAtMs: nowMs,
+            accountID: card.id,
+            categoryID: food.id,
+            note: "B补充备注",
+            actorID: userB
+        )
+    )
+    _ = try await syncB.sync(ledgerID: ledger.id, adapter: adapterB)
+    let pullA = try await syncA.sync(ledgerID: ledger.id, adapter: adapterA)
+    #expect(pullA.appliedCount == 1)
+
+    let txOnA = try #require(try await dbA.reader.read { db in
+        try Transaction.filter(Column("id") == importedTx.id.uuidString).fetchOne(db)
+    })
+    let txOnB = try #require(try await dbB.reader.read { db in
+        try Transaction.filter(Column("id") == importedTx.id.uuidString).fetchOne(db)
+    })
+    #expect(txOnA.note == "B补充备注")
+    #expect(txOnA.importBatchID == batchID)
+    #expect(txOnB.note == "B补充备注")
+    #expect(txOnB.importBatchID == nil)
+}
+
+@Test func syncingEmptyUnseededLedgerSucceedsWithoutCursorFKError() async throws {
+    let db = try DatabaseManager.inMemory()
+    let syncEngine = SyncEngine(database: db)
+    let relay = InMemorySyncRelay()
+    let adapter = MockSyncAdapter(relay: relay, deviceID: "device-b", adapterID: "relay")
+    let unseededLedgerID = UUID()
+
+    let summary = try await syncEngine.sync(ledgerID: unseededLedgerID, adapter: adapter)
+    #expect(summary.pushedCount == 0)
+    #expect(summary.pulledCount == 0)
+    #expect(summary.appliedCount == 0)
+    #expect(summary.newCursor == nil)
+    #expect(try syncEngine.lastCursor(ledgerID: unseededLedgerID, adapterID: "relay") == nil)
+}
+
+@Test func remotePayloadWithCrossLedgerForeignKeyIsRejectedAndRolledBack() async throws {
+    let db = try DatabaseManager.inMemory()
+    let syncEngine = SyncEngine(database: db)
+    let user = UUID()
+    let personalCtx = try db.bootstrapDefaultPersonalLedger(localUserID: user)
+    let ledgerRepo = LedgerRepository(database: db)
+    let accountRepo = AccountRepository(database: db)
+
+    let personalAccount = try accountRepo.createAccount(
+        CreateAccountInput(ledgerID: personalCtx.ledgerID, name: "私房卡", type: .debitCard, initialBalanceMinor: 100_000, actorID: user)
+    )
+    let sharedLedger = try ledgerRepo.createLedger(name: "共同账本", kind: .sharedReserved, ownerID: user)
+    let sharedCategory = try #require(ledgerRepo.listCategories(ledgerID: sharedLedger.id).first { $0.name == "餐饮" })
+    let nowMs = makeUTCDateMs(year: 2026, month: 6, day: 25)
+
+    // Spoofed remote transaction claims sharedLedger.id but points account_id at personalAccount.id.
+    let spoofedTx = Transaction(
+        ledgerID: sharedLedger.id,
+        kind: .expense,
+        amountMinor: 8_800,
+        occurredAt: nowMs,
+        accountID: personalAccount.id,
+        categoryID: sharedCategory.id,
+        note: "跨账本FK攻击",
+        createdBy: user,
+        updatedBy: user,
+        createdAt: nowMs,
+        updatedAt: nowMs
+    )
+    let spoofedChange = OutboxChange(
+        id: UUID(),
+        ledgerID: sharedLedger.id,
+        entityType: .transaction,
+        entityID: spoofedTx.id,
+        operation: .insert,
+        payloadJSON: try encodeSyncPayload(spoofedTx),
+        createdAt: nowMs
+    )
+    let adapter = StaticPullSyncAdapter(remoteChanges: [spoofedChange], nextCursor: "42")
+
+    await #expect(throws: SyncEngineError.crossLedgerMismatch(expected: sharedLedger.id, actual: personalCtx.ledgerID)) {
+        _ = try await syncEngine.sync(ledgerID: sharedLedger.id, adapter: adapter)
+    }
+
+    let persistedCount = try await db.reader.read { db in
+        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM transactions WHERE id = ?", arguments: [spoofedTx.id.uuidString]) ?? -1
+    }
+    #expect(persistedCount == 0)
+    #expect(try syncEngine.lastCursor(ledgerID: sharedLedger.id, adapterID: "static_pull") == nil)
+}
