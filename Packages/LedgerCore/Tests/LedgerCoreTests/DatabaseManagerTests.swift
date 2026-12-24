@@ -1,0 +1,230 @@
+import Foundation
+import GRDB
+import Testing
+@testable import LedgerCore
+
+@Test func moneyParsesAndFormatsExactMinorUnits() throws {
+    #expect(try Money.parseMinorUnits("12.34") == 1234)
+    #expect(try Money.parseMinorUnits("0.01") == 1)
+    #expect(try Money.parseMinorUnits("100") == 10000)
+    #expect(try Money.parseMinorUnits("-5.00") == -500)
+    #expect(try Money.parseMinorUnits("92233720368547758.07") == Int64.max)
+    #expect(try Money.parseMinorUnits("-92233720368547758.08") == Int64.min)
+    #expect(Money.format(1234) == "¥12.34")
+    #expect(Money.format(-500) == "-¥5.00")
+    #expect(Money.format(1234, showSign: true) == "+¥12.34")
+    #expect(Money.format(0, showSign: true) == "¥0.00")
+    #expect(Money.format(Int64.min) == "-¥92233720368547758.08")
+    #expect(throws: MoneyError.self) { _ = try Money.parseMinorUnits("12.345") }
+    #expect(throws: MoneyError.self) { _ = try Money.parseMinorUnits("12.34abc") }
+    #expect(throws: MoneyError.self) { _ = try Money.parseMinorUnits("NaN") }
+    #expect(throws: MoneyError.self) { _ = try Money.parseMinorUnits("92233720368547758.08") }
+}
+
+@Test func databaseCreatesAllSixteenTablesAndSeedsPersonalLedger() throws {
+    let db = try DatabaseManager.inMemory()
+    let userID = UUID()
+    let ctx = try db.bootstrapDefaultPersonalLedger(localUserID: userID)
+    let ctx2 = try db.bootstrapDefaultPersonalLedger(localUserID: UUID())
+    #expect(ctx == ctx2)
+    #expect(ctx.userID == userID)
+
+    let tables = try db.reader.read { db in
+        try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    for expected in [
+        "ledgers", "ledger_members", "accounts", "categories", "transactions",
+        "transaction_splits", "reimbursement_links", "salary_profiles", "salary_records",
+        "budgets", "recurring_rules", "import_batches", "merchant_category_rules",
+        "sync_outbox", "sync_cursors", "sync_conflicts"
+    ] {
+        #expect(tables.contains(expected))
+    }
+    #expect(ctx.ledgerID != UUID(uuidString: "00000000-0000-0000-0000-000000000000"))
+
+    let counts = try db.reader.read { db in
+        (
+            ledgers: try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM ledgers") ?? 0,
+            members: try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM ledger_members") ?? 0,
+            receivables: try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM accounts WHERE account_type = 'receivable'") ?? 0,
+            categories: try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM categories") ?? 0,
+            txColumns: try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('transactions')"),
+            splitColumns: try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('transaction_splits')"),
+            accountColumns: try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('accounts')")
+        )
+    }
+    #expect(counts.ledgers == 1)
+    #expect(counts.members == 1)
+    #expect(counts.receivables == 1)
+    #expect(counts.categories == 13)
+    #expect(counts.txColumns.contains("salary_component"))
+    #expect(counts.txColumns.contains("signed_delta_minor"))
+    #expect(counts.txColumns.contains("adjustment_subtype"))
+    #expect(counts.txColumns.contains("parent_split_id"))
+    #expect(counts.txColumns.contains("refund_reimbursable_offset_minor"))
+    #expect(counts.txColumns.contains("written_off_minor"))
+    #expect(counts.txColumns.contains("written_off_at"))
+    #expect(counts.splitColumns.contains("reimbursable_minor"))
+    #expect(counts.accountColumns.contains("repayment_day_value"))
+    #expect(counts.accountColumns.contains("repayment_rule_type"))
+}
+
+@Test func preMigrationSnapshotCreatedBeforePendingMigrations() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let dbURL = dir.appendingPathComponent("ledger.sqlite")
+    let backupDir = dir.appendingPathComponent("Backups")
+    // Create pre-existing non-empty SQLite file with user_version = 0 so migration triggers snapshot
+    _ = try DatabaseQueue(path: dbURL.path)
+    _ = try DatabaseManager(path: dbURL.path, backupsDirectory: backupDir)
+    let snapshots = try FileManager.default.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: nil)
+    #expect(snapshots.count == 1)
+    #expect(snapshots[0].lastPathComponent.hasPrefix("pre-migration-"))
+
+    // Reopening an already-migrated DB must not create another snapshot.
+    _ = try DatabaseManager(path: dbURL.path, backupsDirectory: backupDir)
+    let snapshotsAfterReopen = try FileManager.default.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: nil)
+    #expect(snapshotsAfterReopen.count == 1)
+}
+
+@Test func brandNewDatabaseSkipsSnapshotAndPendingMigrationPrunesBeyondFive() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let freshURL = dir.appendingPathComponent("fresh.sqlite")
+    let freshBackups = dir.appendingPathComponent("FreshBackups")
+    let freshDB = try DatabaseManager(path: freshURL.path, backupsDirectory: freshBackups)
+    #expect(!FileManager.default.fileExists(atPath: freshBackups.path))
+
+    // Online backupSQLite produces a readable copy containing seeded rows.
+    let ctx = try freshDB.bootstrapDefaultPersonalLedger(localUserID: UUID())
+    let copyURL = dir.appendingPathComponent("copy.sqlite")
+    try freshDB.backupSQLite(to: copyURL)
+    let copyQueue = try DatabaseQueue(path: copyURL.path)
+    let ledgerCount = try copyQueue.read { db in
+        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM ledgers WHERE id = ?", arguments: [ctx.ledgerID.uuidString])
+    }
+    #expect(ledgerCount == 1)
+
+    // Pre-populate 5 older snapshots and ensure a pending migration keeps only the 5 newest.
+    let legacyURL = dir.appendingPathComponent("legacy.sqlite")
+    let pruneBackups = dir.appendingPathComponent("PruneBackups")
+    try FileManager.default.createDirectory(at: pruneBackups, withIntermediateDirectories: true)
+    let oldestURL = pruneBackups.appendingPathComponent("pre-migration-20200101T000000000Z-OLD0.sqlite")
+    let baseDate = Date(timeIntervalSince1970: 1_577_836_800)
+    for i in 0..<5 {
+        let name = i == 0 ? oldestURL.lastPathComponent : "pre-migration-2020010\(i + 1)T000000000Z-SEED\(i).sqlite"
+        let fileURL = pruneBackups.appendingPathComponent(name)
+        FileManager.default.createFile(atPath: fileURL.path, contents: Data("x".utf8))
+        try FileManager.default.setAttributes(
+            [.modificationDate: baseDate.addingTimeInterval(TimeInterval(i * 60))],
+            ofItemAtPath: fileURL.path
+        )
+    }
+
+    let legacyQueue = try DatabaseQueue(path: legacyURL.path)
+    try legacyQueue.write { db in
+        try db.execute(sql: "CREATE TABLE legacy_note (id INTEGER PRIMARY KEY, body TEXT)")
+        try db.execute(sql: "INSERT INTO legacy_note (body) VALUES ('keep-me')")
+    }
+    try legacyQueue.close()
+
+    _ = try DatabaseManager(path: legacyURL.path, backupsDirectory: pruneBackups)
+    let remaining = try FileManager.default.contentsOfDirectory(at: pruneBackups, includingPropertiesForKeys: nil)
+    #expect(remaining.count == 5)
+    #expect(!FileManager.default.fileExists(atPath: oldestURL.path))
+
+    let newestSnapshot = remaining.max { $0.lastPathComponent < $1.lastPathComponent }!
+    let snapQueue = try DatabaseQueue(path: newestSnapshot.path)
+    let preserved = try snapQueue.read { db in
+        try String.fetchOne(db, sql: "SELECT body FROM legacy_note LIMIT 1")
+    }
+    #expect(preserved == "keep-me")
+}
+
+@Test func outboxWriterRejectsPrivateEntityTypesAndRecordsAllowlistedOnes() throws {
+    let db = try DatabaseManager.inMemory()
+    let ctx = try db.bootstrapDefaultPersonalLedger(localUserID: UUID())
+    let txID = UUID()
+
+    try db.writer.write { db in
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: txID,
+            ledgerID: ctx.ledgerID,
+            operation: .insert,
+            payloadJSON: "{\"id\":\"\(txID.uuidString)\"}",
+            nowMs: 1_700_000_000_000
+        )
+    }
+
+    let recorded = try db.reader.read { db in
+        try String.fetchAll(db, sql: "SELECT entity_type FROM sync_outbox WHERE entity_id = ?", arguments: [txID.uuidString])
+    }
+    #expect(recorded == ["transaction"])
+
+    // Defense-in-depth SQLite CHECK rejects private entity types even if raw SQL is executed.
+    #expect(throws: DatabaseError.self) {
+        try db.writer.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO sync_outbox (id, ledger_id, entity_type, entity_id, operation, payload_json, created_at)
+                VALUES (?, ?, 'salary_record', ?, 'insert', '{}', 1)
+                """,
+                arguments: [UUID().uuidString, ctx.ledgerID.uuidString, UUID().uuidString]
+            )
+        }
+    }
+}
+
+@Test func externalTransactionUniquePartialIndexAllowsReimportAfterSoftDelete() throws {
+    let db = try DatabaseManager.inMemory()
+    let ctx = try db.bootstrapDefaultPersonalLedger(localUserID: UUID())
+    let now: Int64 = 1_700_000_000_000
+
+    try db.writer.write { db in
+        let id1 = UUID().uuidString
+        try db.execute(
+            sql: """
+            INSERT INTO transactions (
+                id, ledger_id, kind, amount_minor, occurred_at, account_id,
+                external_source, external_tx_id,
+                created_by, updated_by, created_at, updated_at
+            ) VALUES (?, ?, 'expense', 1000, ?, ?, 'wechat', 'wx-123', ?, ?, ?, ?)
+            """,
+            arguments: [id1, ctx.ledgerID.uuidString, now, ctx.receivableAccountID.uuidString, ctx.userID.uuidString, ctx.userID.uuidString, now, now]
+        )
+        // Duplicate active external tx must fail.
+        do {
+            try db.execute(
+                sql: """
+                INSERT INTO transactions (
+                    id, ledger_id, kind, amount_minor, occurred_at, account_id,
+                    external_source, external_tx_id,
+                    created_by, updated_by, created_at, updated_at
+                ) VALUES (?, ?, 'expense', 1000, ?, ?, 'wechat', 'wx-123', ?, ?, ?, ?)
+                """,
+                arguments: [UUID().uuidString, ctx.ledgerID.uuidString, now, ctx.receivableAccountID.uuidString, ctx.userID.uuidString, ctx.userID.uuidString, now, now]
+            )
+            Issue.record("Expected unique constraint violation for duplicate active external_tx_id")
+        } catch let error as DatabaseError {
+            #expect(error.resultCode == .SQLITE_CONSTRAINT)
+        }
+
+        // Soft-deleting original allows inserting same external key again.
+        try db.execute(sql: "UPDATE transactions SET deleted_at = ? WHERE id = ?", arguments: [now, id1])
+        try db.execute(
+            sql: """
+            INSERT INTO transactions (
+                id, ledger_id, kind, amount_minor, occurred_at, account_id,
+                external_source, external_tx_id,
+                created_by, updated_by, created_at, updated_at
+            ) VALUES (?, ?, 'expense', 1000, ?, ?, 'wechat', 'wx-123', ?, ?, ?, ?)
+            """,
+            arguments: [UUID().uuidString, ctx.ledgerID.uuidString, now, ctx.receivableAccountID.uuidString, ctx.userID.uuidString, ctx.userID.uuidString, now, now]
+        )
+    }
+}
