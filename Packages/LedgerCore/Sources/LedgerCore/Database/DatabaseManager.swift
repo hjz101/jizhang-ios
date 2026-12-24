@@ -116,108 +116,89 @@ public final class DatabaseManager: Sendable {
                 )
             }
 
-            let nowMs = Int64((Date().timeIntervalSince1970 * 1000).rounded())
-            let ledgerID = UUID()
-            let memberRowID = UUID()
-            let receivableID = UUID()
-
-            try db.execute(
-                sql: """
-                INSERT INTO ledgers (
-                    id, name, icon, currency_code, kind, owner_id,
-                    created_by, updated_by, created_at, updated_at, sync_version
-                ) VALUES (?, ?, ?, 'CNY', 'personal', ?, ?, ?, ?, ?, 0)
-                """,
-                arguments: [
-                    ledgerID.uuidString, "个人账本", "book.closed.fill",
-                    localUserID.uuidString, localUserID.uuidString, localUserID.uuidString,
-                    nowMs, nowMs
-                ]
+            let nowMs = currentTimestampMs()
+            let ledger = Ledger(
+                name: "个人账本",
+                icon: "book.closed.fill",
+                currencyCode: "CNY",
+                kind: .personal,
+                ownerID: localUserID,
+                createdBy: localUserID,
+                updatedBy: localUserID,
+                createdAt: nowMs,
+                updatedAt: nowMs
             )
+            try ledger.insert(db)
             try SyncOutboxWriter.record(
                 db,
                 entityType: .ledger,
-                entityID: ledgerID,
-                ledgerID: ledgerID,
+                entityID: ledger.id,
+                ledgerID: ledger.id,
                 operation: .insert,
-                payloadJSON: Self.encodeJSON([
-                    "id": ledgerID.uuidString,
-                    "name": "个人账本",
-                    "currency_code": "CNY",
-                    "kind": "personal",
-                    "owner_id": localUserID.uuidString
-                ]),
+                payloadJSON: encodeSyncPayload(ledger),
                 nowMs: nowMs
             )
 
-            try db.execute(
-                sql: """
-                INSERT INTO ledger_members (
-                    id, ledger_id, member_id, display_name, role, joined_at,
-                    created_by, updated_by, created_at, updated_at, sync_version
-                ) VALUES (?, ?, ?, ?, 'owner', ?, ?, ?, ?, ?, 0)
-                """,
-                arguments: [
-                    memberRowID.uuidString, ledgerID.uuidString, localUserID.uuidString,
-                    "我", nowMs, localUserID.uuidString, localUserID.uuidString, nowMs, nowMs
-                ]
+            let member = LedgerMember(
+                ledgerID: ledger.id,
+                memberID: localUserID,
+                displayName: "我",
+                role: .owner,
+                joinedAt: nowMs,
+                createdBy: localUserID,
+                updatedBy: localUserID,
+                createdAt: nowMs,
+                updatedAt: nowMs
             )
+            try member.insert(db)
             try SyncOutboxWriter.record(
                 db,
                 entityType: .ledgerMember,
-                entityID: memberRowID,
-                ledgerID: ledgerID,
+                entityID: member.id,
+                ledgerID: ledger.id,
                 operation: .insert,
-                payloadJSON: Self.encodeJSON([
-                    "id": memberRowID.uuidString,
-                    "ledger_id": ledgerID.uuidString,
-                    "member_id": localUserID.uuidString,
-                    "role": "owner"
-                ]),
+                payloadJSON: encodeSyncPayload(member),
                 nowMs: nowMs
             )
 
-            try db.execute(
-                sql: """
-                INSERT INTO accounts (
-                    id, ledger_id, name, account_type, currency_code,
-                    initial_balance_minor, include_in_net_worth, icon,
-                    is_system, is_archived, sort_order,
-                    created_by, updated_by, created_at, updated_at, sync_version
-                ) VALUES (?, ?, ?, 'receivable', 'CNY', 0, 1, ?, 1, 0, 999, ?, ?, ?, ?, 0)
-                """,
-                arguments: [
-                    receivableID.uuidString, ledgerID.uuidString, "待报销/应收",
-                    "arrow.trianglehead.2.clockwise.rotate.90",
-                    localUserID.uuidString, localUserID.uuidString, nowMs, nowMs
-                ]
+            let receivable = Account(
+                ledgerID: ledger.id,
+                name: "待报销/应收",
+                type: .receivable,
+                currencyCode: "CNY",
+                initialBalanceMinor: 0,
+                includeInNetWorth: true,
+                icon: "arrow.trianglehead.2.clockwise.rotate.90",
+                isSystem: true,
+                isArchived: false,
+                sortOrder: 999,
+                createdBy: localUserID,
+                updatedBy: localUserID,
+                createdAt: nowMs,
+                updatedAt: nowMs
             )
+            try receivable.insert(db)
             try SyncOutboxWriter.record(
                 db,
                 entityType: .account,
-                entityID: receivableID,
-                ledgerID: ledgerID,
+                entityID: receivable.id,
+                ledgerID: ledger.id,
                 operation: .insert,
-                payloadJSON: Self.encodeJSON([
-                    "id": receivableID.uuidString,
-                    "ledger_id": ledgerID.uuidString,
-                    "name": "待报销/应收",
-                    "account_type": "receivable"
-                ]),
+                payloadJSON: encodeSyncPayload(receivable),
                 nowMs: nowMs
             )
 
             try Self.seedDefaultCategories(
                 in: db,
-                ledgerID: ledgerID,
+                ledgerID: ledger.id,
                 actorID: localUserID,
                 nowMs: nowMs
             )
 
             return BootstrapContext(
-                ledgerID: ledgerID,
+                ledgerID: ledger.id,
                 userID: localUserID,
-                receivableAccountID: receivableID
+                receivableAccountID: receivable.id
             )
         }
     }
@@ -310,18 +291,13 @@ public final class DatabaseManager: Sendable {
         return formatter.string(from: date)
     }
 
-    private static func encodeJSON(_ dict: [String: String]) -> String {
-        let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
-        return data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-    }
-
     // MARK: - Default Category Seeds
 
     private struct CategorySeed: Sendable {
         let name: String
         let icon: String
         let colorToken: String
-        let direction: String
+        let direction: CategoryDirection
     }
 
     static func seedDefaultCategories(
@@ -331,52 +307,47 @@ public final class DatabaseManager: Sendable {
         nowMs: Int64
     ) throws {
         for (index, seed) in defaultCategories.enumerated() {
-            let categoryID = UUID()
-            try db.execute(
-                sql: """
-                INSERT INTO categories (
-                    id, ledger_id, parent_id, name, icon, color_token,
-                    direction, sort_order, is_system,
-                    created_by, updated_by, created_at, updated_at, sync_version
-                ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 0)
-                """,
-                arguments: [
-                    categoryID.uuidString, ledgerID.uuidString,
-                    seed.name, seed.icon, seed.colorToken, seed.direction, index,
-                    actorID.uuidString, actorID.uuidString, nowMs, nowMs
-                ]
+            let category = Category(
+                ledgerID: ledgerID,
+                parentID: nil,
+                name: seed.name,
+                icon: seed.icon,
+                colorToken: seed.colorToken,
+                direction: seed.direction,
+                sortOrder: index,
+                isSystem: true,
+                createdBy: actorID,
+                updatedBy: actorID,
+                createdAt: nowMs,
+                updatedAt: nowMs
             )
+            try category.insert(db)
             try SyncOutboxWriter.record(
                 db,
                 entityType: .category,
-                entityID: categoryID,
+                entityID: category.id,
                 ledgerID: ledgerID,
                 operation: .insert,
-                payloadJSON: encodeJSON([
-                    "id": categoryID.uuidString,
-                    "ledger_id": ledgerID.uuidString,
-                    "name": seed.name,
-                    "direction": seed.direction
-                ]),
+                payloadJSON: encodeSyncPayload(category),
                 nowMs: nowMs
             )
         }
     }
 
     private static let defaultCategories: [CategorySeed] = [
-        .init(name: "餐饮", icon: "fork.knife", colorToken: "orange", direction: "expense"),
-        .init(name: "交通", icon: "car.fill", colorToken: "blue", direction: "expense"),
-        .init(name: "购物", icon: "bag.fill", colorToken: "pink", direction: "expense"),
-        .init(name: "日用", icon: "cart.fill", colorToken: "teal", direction: "expense"),
-        .init(name: "住房", icon: "house.fill", colorToken: "indigo", direction: "expense"),
-        .init(name: "医疗", icon: "cross.case.fill", colorToken: "red", direction: "expense"),
-        .init(name: "娱乐", icon: "gamecontroller.fill", colorToken: "purple", direction: "expense"),
-        .init(name: "人情", icon: "gift.fill", colorToken: "rose", direction: "expense"),
-        .init(name: "手续费", icon: "percent", colorToken: "gray", direction: "expense"),
-        .init(name: "其他", icon: "ellipsis.circle.fill", colorToken: "slate", direction: "expense"),
-        .init(name: "工资", icon: "banknote.fill", colorToken: "green", direction: "income"),
-        .init(name: "奖金", icon: "star.fill", colorToken: "yellow", direction: "income"),
-        .init(name: "其他", icon: "ellipsis.circle.fill", colorToken: "slate", direction: "income")
+        .init(name: "餐饮", icon: "fork.knife", colorToken: "orange", direction: .expense),
+        .init(name: "交通", icon: "car.fill", colorToken: "blue", direction: .expense),
+        .init(name: "购物", icon: "bag.fill", colorToken: "pink", direction: .expense),
+        .init(name: "日用", icon: "cart.fill", colorToken: "teal", direction: .expense),
+        .init(name: "住房", icon: "house.fill", colorToken: "indigo", direction: .expense),
+        .init(name: "医疗", icon: "cross.case.fill", colorToken: "red", direction: .expense),
+        .init(name: "娱乐", icon: "gamecontroller.fill", colorToken: "purple", direction: .expense),
+        .init(name: "人情", icon: "gift.fill", colorToken: "rose", direction: .expense),
+        .init(name: "手续费", icon: "percent", colorToken: "gray", direction: .expense),
+        .init(name: "其他", icon: "ellipsis.circle.fill", colorToken: "slate", direction: .expense),
+        .init(name: "工资", icon: "banknote.fill", colorToken: "green", direction: .income),
+        .init(name: "奖金", icon: "star.fill", colorToken: "yellow", direction: .income),
+        .init(name: "其他", icon: "ellipsis.circle.fill", colorToken: "slate", direction: .income)
     ]
 
     // MARK: - Schema Migrations
