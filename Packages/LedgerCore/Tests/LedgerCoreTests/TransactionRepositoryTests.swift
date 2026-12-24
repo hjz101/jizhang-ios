@@ -1553,3 +1553,292 @@ private func balanceMap(_ env: TestEnv, asOfMs: Int64? = nil) throws -> [UUID: I
     )
     #expect(filtered.map(\.id) == [expSplit.id])
 }
+
+@Test func updateTransactionPreservesSoftDeletedCategoriesAndSkipsUnchangedSplitChurn() throws {
+    let env = try makeTestEnv()
+    let t0: Int64 = 1_700_000_000_000
+
+    let deletedExpCat = try env.ledgerRepo.createCategory(
+        ledgerID: env.ctx.ledgerID,
+        parentID: nil,
+        name: "旧支出类",
+        icon: "tag",
+        colorToken: "blue",
+        direction: .expense,
+        actorID: env.ctx.userID
+    )
+    let deletedIncCat = try env.ledgerRepo.createCategory(
+        ledgerID: env.ctx.ledgerID,
+        parentID: nil,
+        name: "旧收入类",
+        icon: "star",
+        colorToken: "green",
+        direction: .income,
+        actorID: env.ctx.userID
+    )
+    let otherDeletedExpCat = try env.ledgerRepo.createCategory(
+        ledgerID: env.ctx.ledgerID,
+        parentID: nil,
+        name: "另一已删类",
+        icon: "tag",
+        colorToken: "orange",
+        direction: .expense,
+        actorID: env.ctx.userID
+    )
+
+    let exp = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: deletedExpCat.id,
+            amountMinor: 5_000,
+            occurredAtMs: t0,
+            note: "原备注",
+            actorID: env.ctx.userID
+        )
+    )
+    let inc = try env.txRepo.createIncome(
+        CreateIncomeInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: deletedIncCat.id,
+            amountMinor: 10_000,
+            occurredAtMs: t0,
+            note: "原收入",
+            actorID: env.ctx.userID
+        )
+    )
+    let splitExp = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            amountMinor: 10_000,
+            splits: [
+                SplitInput(categoryID: deletedExpCat.id, amountMinor: 6_000, note: "拆分1"),
+                SplitInput(categoryID: env.shoppingCategory.id, amountMinor: 4_000, note: "拆分2")
+            ],
+            occurredAtMs: t0 + 500,
+            note: "原拆单",
+            actorID: env.ctx.userID
+        )
+    )
+    let originalSplitIDs = splitExp.splits.map(\.id)
+
+    try env.ledgerRepo.softDeleteCategory(id: deletedExpCat.id, actorID: env.ctx.userID)
+    try env.ledgerRepo.softDeleteCategory(id: deletedIncCat.id, actorID: env.ctx.userID)
+    try env.ledgerRepo.softDeleteCategory(id: otherDeletedExpCat.id, actorID: env.ctx.userID)
+
+    let editedExp = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: exp.id,
+            amountMinor: 5_000,
+            occurredAtMs: t0 + 1_000,
+            accountID: env.debit.id,
+            categoryID: deletedExpCat.id,
+            note: "修改备注",
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(editedExp.transaction.categoryID == deletedExpCat.id)
+    #expect(editedExp.transaction.note == "修改备注")
+    #expect(editedExp.transaction.occurredAt == t0 + 1_000)
+
+    // Switching to a different soft-deleted category must still be rejected.
+    #expect(throws: TransactionValidationError.categoryNotFound(otherDeletedExpCat.id)) {
+        _ = try env.txRepo.updateTransaction(
+            UpdateTransactionInput(
+                transactionID: exp.id,
+                amountMinor: 5_000,
+                occurredAtMs: t0 + 1_000,
+                accountID: env.debit.id,
+                categoryID: otherDeletedExpCat.id,
+                actorID: env.ctx.userID
+            )
+        )
+    }
+
+    let editedInc = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: inc.id,
+            amountMinor: 10_000,
+            occurredAtMs: t0 + 1_500,
+            accountID: env.debit.id,
+            categoryID: deletedIncCat.id,
+            note: "修改收入备注",
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(editedInc.transaction.categoryID == deletedIncCat.id)
+    #expect(editedInc.transaction.note == "修改收入备注")
+
+    let splitOutboxCountBefore = try env.db.reader.read { db in
+        try Int.fetchOne(
+            db,
+            sql: "SELECT COUNT(*) FROM sync_outbox WHERE entity_type = 'transaction_split'"
+        ) ?? 0
+    }
+    let editedSplit = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: splitExp.id,
+            amountMinor: 10_000,
+            occurredAtMs: t0 + 2_000,
+            accountID: env.debit.id,
+            categoryID: deletedExpCat.id,
+            note: "仅改拆单备注",
+            splits: [
+                SplitInput(categoryID: deletedExpCat.id, amountMinor: 6_000, note: "拆分1"),
+                SplitInput(categoryID: env.shoppingCategory.id, amountMinor: 4_000, note: "拆分2")
+            ],
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(editedSplit.transaction.note == "仅改拆单备注")
+    #expect(editedSplit.splits.map(\.id) == originalSplitIDs)
+    let splitOutboxCountAfter = try env.db.reader.read { db in
+        try Int.fetchOne(
+            db,
+            sql: "SELECT COUNT(*) FROM sync_outbox WHERE entity_type = 'transaction_split'"
+        ) ?? 0
+    }
+    #expect(splitOutboxCountAfter == splitOutboxCountBefore)
+}
+
+@Test func updateReferencedExpenseCategorySyncsChildRefundsAndInsightsBreakdown() throws {
+    let env = try makeTestEnv()
+    let calendar = Calendar(identifier: .gregorian)
+    let date = try #require(calendar.date(from: DateComponents(year: 2026, month: 5, day: 10, hour: 12)))
+    let t0 = Int64((date.timeIntervalSince1970 * 1000).rounded())
+    let actor2 = UUID()
+
+    let exp = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: env.diningCategory.id,
+            amountMinor: 10_000,
+            occurredAtMs: t0,
+            actorID: env.ctx.userID
+        )
+    )
+    let refund = try env.txRepo.createRefund(
+        CreateRefundInput(
+            parentTransactionID: exp.id,
+            accountID: env.debit.id,
+            amountMinor: 3_000,
+            occurredAtMs: t0 + 1_000,
+            actorID: env.ctx.userID
+        )
+    )
+
+    _ = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: exp.id,
+            amountMinor: 10_000,
+            occurredAtMs: t0,
+            accountID: env.debit.id,
+            categoryID: env.shoppingCategory.id,
+            actorID: actor2
+        )
+    )
+
+    let syncedRefund = try env.db.reader.read { db in
+        try Transaction.fetchOne(db, key: refund.id.uuidString)
+    }
+    #expect(syncedRefund?.categoryID == env.shoppingCategory.id)
+    #expect(syncedRefund?.syncVersion == 1)
+    #expect(syncedRefund?.updatedBy == actor2)
+
+    let refundUpdateOutboxCount = try env.db.reader.read { db in
+        try Int.fetchOne(
+            db,
+            sql: """
+            SELECT COUNT(*) FROM sync_outbox
+            WHERE entity_type = 'transaction' AND entity_id = ? AND operation = 'update'
+            """,
+            arguments: [refund.id.uuidString]
+        ) ?? 0
+    }
+    #expect(refundUpdateOutboxCount == 1)
+
+    let insights = InsightsService(database: env.db, calendar: calendar)
+    let breakdown = try insights.categoryBreakdown(
+        ledgerID: env.ctx.ledgerID,
+        year: 2026,
+        month: 5,
+        refundMode: .byOccurrenceMonth
+    )
+    #expect(breakdown.count == 1)
+    #expect(breakdown[0].categoryID == env.shoppingCategory.id)
+    #expect(breakdown[0].netAmountMinor == 7_000)
+    #expect(!breakdown.contains(where: { $0.categoryID == env.diningCategory.id }))
+}
+
+@Test func updateConfirmedOverRefundAllowsReductionAndGatesIncreaseBehindAllowOverRefund() throws {
+    let env = try makeTestEnv()
+    let t0: Int64 = 1_700_000_000_000
+
+    let exp = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            categoryID: env.shoppingCategory.id,
+            amountMinor: 10_000,
+            occurredAtMs: t0,
+            actorID: env.ctx.userID
+        )
+    )
+    let overRefund = try env.txRepo.createRefund(
+        CreateRefundInput(
+            parentTransactionID: exp.id,
+            accountID: env.debit.id,
+            amountMinor: 15_000,
+            allowOverRefund: true,
+            occurredAtMs: t0 + 1_000,
+            actorID: env.ctx.userID
+        )
+    )
+
+    // Strict reduction from ¥150 to ¥120 (still above ¥100 parent) succeeds without allowOverRefund.
+    let reduced = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: overRefund.id,
+            amountMinor: 12_000,
+            occurredAtMs: t0 + 1_000,
+            accountID: env.debit.id,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(reduced.transaction.amountMinor == 12_000)
+
+    // Increasing past cap without allowOverRefund triggers confirmation error.
+    #expect(throws: TransactionValidationError.overRefundRequiresConfirmation(
+        parentTransactionID: exp.id,
+        existingRefundMinor: 0,
+        requestedMinor: 16_000,
+        limitMinor: 10_000
+    )) {
+        _ = try env.txRepo.updateTransaction(
+            UpdateTransactionInput(
+                transactionID: overRefund.id,
+                amountMinor: 16_000,
+                occurredAtMs: t0 + 1_000,
+                accountID: env.debit.id,
+                allowOverRefund: false,
+                actorID: env.ctx.userID
+            )
+        )
+    }
+
+    // Confirmed increase succeeds with allowOverRefund: true.
+    let increased = try env.txRepo.updateTransaction(
+        UpdateTransactionInput(
+            transactionID: overRefund.id,
+            amountMinor: 16_000,
+            occurredAtMs: t0 + 1_000,
+            accountID: env.debit.id,
+            allowOverRefund: true,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(increased.transaction.amountMinor == 16_000)
+}

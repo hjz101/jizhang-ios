@@ -129,10 +129,16 @@ public struct LedgerRepository: Sendable {
         }
     }
 
-    public func listCategories(ledgerID: UUID, direction: CategoryDirection? = nil) throws -> [Category] {
+    public func listCategories(
+        ledgerID: UUID,
+        direction: CategoryDirection? = nil,
+        includeDeleted: Bool = false
+    ) throws -> [Category] {
         try database.reader.read { db in
-            var request = Category
-                .filter(Column("ledger_id") == ledgerID.uuidString && Column("deleted_at") == nil)
+            var request = Category.filter(Column("ledger_id") == ledgerID.uuidString)
+            if !includeDeleted {
+                request = request.filter(Column("deleted_at") == nil)
+            }
             if let direction {
                 request = request.filter(Column("direction") == direction.rawValue)
             }

@@ -317,6 +317,7 @@ struct SalarySlipConfirmationSheet: View {
             recentRecords = try environment.salaryRepository.listSalaryRecords(ledgerID: ledgerID)
                 .sorted { $0.yearMonth > $1.yearMonth }
 
+            errorMessage = nil
             if !didApplyInitialEditingRecord, let targetID = initialEditingRecordID {
                 didApplyInitialEditingRecord = true
                 if let target = recentRecords.first(where: { $0.id == targetID }) {
@@ -329,7 +330,6 @@ struct SalarySlipConfirmationSheet: View {
             } else {
                 ensureValidAccountSelection()
             }
-            errorMessage = nil
         } catch {
             statusMessage = nil
             errorMessage = friendlyAppError(error)

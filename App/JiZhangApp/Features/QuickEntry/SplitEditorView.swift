@@ -146,7 +146,8 @@ struct SplitEditorView: View {
                                         Picker("分类", selection: $draft.categoryID) {
                                             Text("选择分类").tag(UUID?.none)
                                             ForEach(categories) { category in
-                                                Text(category.name).tag(UUID?.some(category.id))
+                                                Text(category.deletedAt == nil ? category.name : "\(category.name)（已删除）")
+                                                    .tag(UUID?.some(category.id))
                                             }
                                         }
                                         .labelsHidden()

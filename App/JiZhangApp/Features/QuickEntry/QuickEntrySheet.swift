@@ -45,6 +45,7 @@ struct QuickEntrySheet: View {
 
     @State private var activeLedger: Ledger?
     @State private var expenseCategories: [LedgerCore.Category] = []
+    @State private var allExpenseCategoriesByID: [UUID: LedgerCore.Category] = [:]
     @State private var incomeCategories: [LedgerCore.Category] = []
     @State private var accounts: [Account] = []
     @State private var recentExpenses: [TransactionDetail] = []
@@ -175,7 +176,10 @@ struct QuickEntrySheet: View {
 
     private var isReferencedExpense: Bool {
         guard let detail = editingDetail, detail.transaction.kind == .expense else { return false }
-        return !detail.refunds.isEmpty || !detail.reimbursementLinks.isEmpty || detail.transaction.writtenOffMinor > 0
+        return !detail.refunds.isEmpty
+            || !detail.reimbursementLinks.isEmpty
+            || detail.transaction.writtenOffMinor > 0
+            || detail.transaction.reimbursedMinor > 0
     }
 
     private var sheetTitle: String {
@@ -208,6 +212,19 @@ struct QuickEntrySheet: View {
 
     private var orderedExpenseCategories: [LedgerCore.Category] {
         Self.orderExpenseCategories(expenseCategories, at: Date())
+    }
+
+    private var splitEditorCategories: [LedgerCore.Category] {
+        var result = orderedExpenseCategories
+        var existingIDs = Set(result.map(\.id))
+        if let splits = editingDetail?.splits {
+            for split in splits where existingIDs.insert(split.categoryID).inserted {
+                if let category = allExpenseCategoriesByID[split.categoryID] {
+                    result.append(category)
+                }
+            }
+        }
+        return result
     }
 
     private var selectedRefundParent: TransactionDetail? {
@@ -317,7 +334,7 @@ struct QuickEntrySheet: View {
                 let totalMinor = (try? ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true).get()) ?? 0
                 SplitEditorView(
                     totalAmountMinor: max(0, totalMinor),
-                    categories: orderedExpenseCategories,
+                    categories: splitEditorCategories,
                     currencyCode: currencyCode,
                     drafts: $splitDrafts
                 )
@@ -331,13 +348,17 @@ struct QuickEntrySheet: View {
                 presenting: pendingOverRefund
             ) { info in
                 Button("取消", role: .cancel) { pendingOverRefund = nil }
-                Button("仍要记录退款", role: .destructive) {
+                Button(isEditing ? "仍要保存修改" : "仍要记录退款", role: .destructive) {
                     pendingOverRefund = nil
-                    saveRefund(
-                        amountMinor: info.requestedMinor,
-                        dismissAfter: info.dismissAfter,
-                        allowOverRefund: true
-                    )
+                    if let editingDetail {
+                        saveEditedTransaction(editingDetail, allowOverRefund: true)
+                    } else {
+                        saveRefund(
+                            amountMinor: info.requestedMinor,
+                            dismissAfter: info.dismissAfter,
+                            allowOverRefund: true
+                        )
+                    }
                 }
             } message: { info in
                 Text(
@@ -709,7 +730,7 @@ struct QuickEntrySheet: View {
                                     Picker("拆单行", selection: $selectedRefundSplitID) {
                                         Text("整笔支出").tag(UUID?.none)
                                         ForEach(parent.splits) { split in
-                                            let catName = expenseCategories.first(where: { $0.id == split.categoryID })?.name ?? "分类"
+                                            let catName = allExpenseCategoriesByID[split.categoryID]?.name ?? "分类"
                                             Text("\(catName) \(Money.format(split.amountMinor, currencyCode: currencyCode))")
                                                 .tag(UUID?.some(split.id))
                                         }
@@ -809,7 +830,7 @@ struct QuickEntrySheet: View {
     private func reimbursementItemCard(_ item: PendingReimbursementItem) -> some View {
         let isSelected = selectedReimbursementIDs.contains(item.id)
         let title = item.expense.merchant?.nonEmpty
-            ?? expenseCategories.first(where: { $0.id == item.expense.categoryID })?.name
+            ?? item.expense.categoryID.flatMap { allExpenseCategoriesByID[$0]?.name }
             ?? item.expense.note?.nonEmpty
             ?? "支出"
 
@@ -1042,7 +1063,7 @@ struct QuickEntrySheet: View {
     // MARK: - Shared Form Components
 
     private func categoryGrid(_ categories: [LedgerCore.Category], isExpense: Bool) -> some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 5)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 5)
         return VStack(alignment: .leading, spacing: 8) {
             if isExpense {
                 HStack {
@@ -1076,6 +1097,13 @@ struct QuickEntrySheet: View {
                                 .font(.caption2.weight(isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? .primary : .secondary)
                                 .lineLimit(1)
+                            if category.deletedAt != nil {
+                                Text("（已删除）")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
@@ -1168,7 +1196,7 @@ struct QuickEntrySheet: View {
 
     private func refundParentLabel(_ detail: TransactionDetail) -> String {
         let name = detail.transaction.merchant?.nonEmpty
-            ?? expenseCategories.first(where: { $0.id == detail.transaction.categoryID })?.name
+            ?? detail.transaction.categoryID.flatMap { allExpenseCategoriesByID[$0]?.name }
             ?? detail.transaction.note?.nonEmpty
             ?? "支出"
         return "\(name) \(Money.format(detail.transaction.amountMinor, currencyCode: currencyCode))"
@@ -1180,8 +1208,25 @@ struct QuickEntrySheet: View {
             activeLedger = ledgers.first(where: { $0.id == environment.activeLedgerID }) ?? ledgers.first
             guard let ledgerID = activeLedger?.id else { return }
 
-            expenseCategories = try environment.ledgerRepository.listCategories(ledgerID: ledgerID, direction: .expense)
-            incomeCategories = try environment.ledgerRepository.listCategories(ledgerID: ledgerID, direction: .income)
+            let allExpense = try environment.ledgerRepository.listCategories(
+                ledgerID: ledgerID,
+                direction: .expense,
+                includeDeleted: true
+            )
+            let allIncome = try environment.ledgerRepository.listCategories(
+                ledgerID: ledgerID,
+                direction: .income,
+                includeDeleted: true
+            )
+            allExpenseCategoriesByID = Dictionary(uniqueKeysWithValues: allExpense.map { ($0.id, $0) })
+            expenseCategories = allExpense.filter { category in
+                category.deletedAt == nil
+                    || (isEditing && editingTransaction?.kind == .expense && category.id == editingTransaction?.categoryID)
+            }
+            incomeCategories = allIncome.filter { category in
+                category.deletedAt == nil
+                    || (isEditing && editingTransaction?.kind == .income && category.id == editingTransaction?.categoryID)
+            }
             accounts = try environment.accountRepository.listAccountBalances(
                 ledgerID: ledgerID,
                 asOfMs: nil,
@@ -1282,8 +1327,14 @@ struct QuickEntrySheet: View {
     }
 
     private func syncCategoryForMode(_ targetMode: EntryMode) {
-        if isEditing && editingTransaction?.isSplit == true {
-            return
+        if isEditing {
+            if editingTransaction?.isSplit == true {
+                return
+            }
+            if let originalID = editingTransaction?.categoryID,
+               selectedCategoryID == originalID {
+                return
+            }
         }
         switch targetMode {
         case .expense:
@@ -1355,7 +1406,7 @@ struct QuickEntrySheet: View {
         }
     }
 
-    private func saveEditedTransaction(_ detail: TransactionDetail) {
+    private func saveEditedTransaction(_ detail: TransactionDetail, allowOverRefund: Bool = false) {
         let tx = detail.transaction
         let occurredMs = Self.timestampMs(occurredAt)
 
@@ -1495,6 +1546,7 @@ struct QuickEntrySheet: View {
                         occurredAtMs: occurredMs,
                         accountID: accountID,
                         note: note.nonEmpty,
+                        allowOverRefund: allowOverRefund,
                         actorID: environment.localUserID
                     )
                 )
@@ -1505,6 +1557,13 @@ struct QuickEntrySheet: View {
             }
 
             finishMutation(dismissAfter: true, banner: "已保存修改")
+        } catch TransactionValidationError.overRefundRequiresConfirmation(_, let existing, let requested, let limit) {
+            pendingOverRefund = OverRefundConfirmation(
+                existingRefundMinor: existing,
+                requestedMinor: requested,
+                limitMinor: limit,
+                dismissAfter: true
+            )
         } catch {
             errorMessage = Self.friendlyError(error)
         }

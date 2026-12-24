@@ -609,6 +609,7 @@ public struct UpdateTransactionInput: Sendable, Equatable {
     public let note: String?
     public let reimbursableMinor: Int64
     public let splits: [SplitInput]
+    public let allowOverRefund: Bool
     public let actorID: UUID
 
     public init(
@@ -623,6 +624,7 @@ public struct UpdateTransactionInput: Sendable, Equatable {
         note: String? = nil,
         reimbursableMinor: Int64 = 0,
         splits: [SplitInput] = [],
+        allowOverRefund: Bool = false,
         actorID: UUID
     ) {
         self.transactionID = transactionID
@@ -636,6 +638,7 @@ public struct UpdateTransactionInput: Sendable, Equatable {
         self.note = note
         self.reimbursableMinor = reimbursableMinor
         self.splits = splits
+        self.allowOverRefund = allowOverRefund
         self.actorID = actorID
     }
 }

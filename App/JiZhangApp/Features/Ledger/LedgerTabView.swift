@@ -600,9 +600,22 @@ struct LedgerTabView: View {
             activeLedger = ledger
             guard let ledgerID = ledger?.id else { return }
 
-            let loadedCategories = try environment.ledgerRepository.listCategories(ledgerID: ledgerID)
-            categories = loadedCategories
-            categoriesByID = Dictionary(uniqueKeysWithValues: loadedCategories.map { ($0.id, $0) })
+            let allCategories = try environment.ledgerRepository.listCategories(
+                ledgerID: ledgerID,
+                includeDeleted: true
+            )
+            categoriesByID = Dictionary(uniqueKeysWithValues: allCategories.map { ($0.id, $0) })
+            let activeCategories = allCategories.filter { $0.deletedAt == nil }
+            categories = activeCategories
+            let effectiveFilterCategoryID: UUID?
+            if let filterCategoryID, activeCategories.contains(where: { $0.id == filterCategoryID }) {
+                effectiveFilterCategoryID = filterCategoryID
+            } else {
+                if filterCategoryID != nil {
+                    self.filterCategoryID = nil
+                }
+                effectiveFilterCategoryID = nil
+            }
 
             let accountSnapshots = try environment.accountRepository.listAccountBalances(
                 ledgerID: ledgerID,
@@ -618,7 +631,7 @@ struct LedgerTabView: View {
                 let filter = TransactionSearchFilter(
                     query: query.isEmpty ? nil : query,
                     kind: filterKind,
-                    categoryID: filterCategoryID,
+                    categoryID: effectiveFilterCategoryID,
                     accountID: filterAccountID,
                     fromMs: searchScope == .currentMonth ? range.fromMs : nil,
                     toMs: searchScope == .currentMonth ? range.toMs : nil,

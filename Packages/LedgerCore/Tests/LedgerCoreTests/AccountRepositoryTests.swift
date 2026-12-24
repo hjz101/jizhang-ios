@@ -719,6 +719,11 @@ private func makeSeededDB() throws -> (DatabaseManager, BootstrapContext, Ledger
     let activeIDs = Set(try ledgerRepo.listCategories(ledgerID: ctx.ledgerID, direction: .expense).map(\.id))
     #expect(!activeIDs.contains(flight.id))
     #expect(!activeIDs.contains(travel.id))
+    let includingDeletedIDs = Set(
+        try ledgerRepo.listCategories(ledgerID: ctx.ledgerID, direction: .expense, includeDeleted: true).map(\.id)
+    )
+    #expect(includingDeletedIDs.contains(flight.id))
+    #expect(includingDeletedIDs.contains(travel.id))
 
     let outboxOps = try db.reader.read { db in
         try String.fetchAll(

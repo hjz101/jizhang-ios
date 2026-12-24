@@ -725,12 +725,12 @@ private struct BudgetEditorSheet: View {
                     Text("设置后将从 \(yearMonth) 起作为月度总预算基准，后续月份未单独覆盖时将自动沿用。")
                 }
 
-                if existingBudget != nil {
+                if let existingBudget {
                     Section {
                         Button(role: .destructive) {
                             isConfirmingDelete = true
                         } label: {
-                            Text("清除本月预算")
+                            Text(existingBudget.yearMonth != yearMonth ? "清除 \(existingBudget.yearMonth) 预算" : "清除本月预算")
                                 .frame(maxWidth: .infinity)
                         }
                     }
