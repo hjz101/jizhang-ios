@@ -6,6 +6,7 @@ public enum AccountRepositoryError: Error, Sendable, Equatable {
     case invalidCurrencyCode
     case invalidBillingCycle
     case cannotCreateSystemReceivableAccount
+    case cannotAdjustReceivableAccount
     case ledgerNotFound(UUID)
     case accountNotFound(UUID)
     case crossLedgerAccountReference(accountID: UUID, expectedLedgerID: UUID)
@@ -279,6 +280,9 @@ public struct AccountRepository: Sendable {
                     accountID: accountID,
                     expectedLedgerID: ledgerID
                 )
+            }
+            guard account.type != .receivable else {
+                throw AccountRepositoryError.cannotAdjustReceivableAccount
             }
 
             let currentBalance = try Self.balanceMinor(in: db, accountID: accountID, asOfMs: occurredAtMs)

@@ -481,3 +481,37 @@ private func makeSeededDB() throws -> (DatabaseManager, BootstrapContext, Ledger
         )
     }
 }
+
+@Test func recordBalanceAdjustmentRejectsReceivableAccount() throws {
+    let (db, ctx, _, accountRepo) = try makeSeededDB()
+    let outboxCountBefore = try db.reader.read { db in
+        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sync_outbox") ?? 0
+    }
+
+    #expect(throws: AccountRepositoryError.cannotAdjustReceivableAccount) {
+        _ = try accountRepo.recordBalanceAdjustment(
+            ledgerID: ctx.ledgerID,
+            accountID: ctx.receivableAccountID,
+            targetBalanceMinor: 50_000,
+            subtype: .calibration,
+            occurredAtMs: 1_700_000_000_000,
+            note: "非法校准",
+            actorID: ctx.userID
+        )
+    }
+
+    let state = try db.reader.read { db in
+        (
+            balance: try AccountRepository.balanceMinor(in: db, accountID: ctx.receivableAccountID, asOfMs: nil),
+            adjustments: try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM transactions WHERE account_id = ? AND kind = 'balance_adjustment'",
+                arguments: [ctx.receivableAccountID.uuidString]
+            ) ?? 0,
+            outboxCount: try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sync_outbox") ?? 0
+        )
+    }
+    #expect(state.balance == 0)
+    #expect(state.adjustments == 0)
+    #expect(state.outboxCount == outboxCountBefore)
+}
