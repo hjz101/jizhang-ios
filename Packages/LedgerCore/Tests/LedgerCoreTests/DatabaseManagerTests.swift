@@ -228,3 +228,63 @@ import Testing
         )
     }
 }
+
+@Test func backupSQLiteOverwritesWALDestinationWithoutLeavingStaleSidecars() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    // Create source WAL database with seeded ledger.
+    let sourceURL = dir.appendingPathComponent("source.sqlite")
+    let sourceDB = try DatabaseManager(path: sourceURL.path, backupsDirectory: nil)
+    let sourceCtx = try sourceDB.bootstrapDefaultPersonalLedger(localUserID: UUID())
+
+    // Create an existing WAL destination database with different data, then simulate
+    // stale -wal / -shm sidecars left beside the file on disk (e.g. from an unclean close).
+    let destURL = dir.appendingPathComponent("dest.sqlite")
+    let walPath = destURL.path + "-wal"
+    let shmPath = destURL.path + "-shm"
+    let staleData = Data("stale-wal-bytes".utf8)
+
+    do {
+        let oldDB = try DatabaseManager(path: destURL.path, backupsDirectory: nil)
+        _ = try oldDB.bootstrapDefaultPersonalLedger(localUserID: UUID())
+        // Capture real WAL/SHM bytes before closing so they emulate crash-leftover sidecars.
+        let oldPool = oldDB.writer as? DatabasePool
+        try oldPool?.write { db in
+            try db.execute(sql: "UPDATE ledgers SET name = 'stale-old-ledger'")
+        }
+        if FileManager.default.fileExists(atPath: walPath),
+           FileManager.default.fileExists(atPath: shmPath) {
+            let walBytes = try Data(contentsOf: URL(fileURLWithPath: walPath))
+            let shmBytes = try Data(contentsOf: URL(fileURLWithPath: shmPath))
+            try oldDB.writer.close()
+            try walBytes.write(to: URL(fileURLWithPath: walPath))
+            try shmBytes.write(to: URL(fileURLWithPath: shmPath))
+        } else {
+            try oldDB.writer.close()
+            FileManager.default.createFile(atPath: walPath, contents: staleData)
+            FileManager.default.createFile(atPath: shmPath, contents: staleData)
+        }
+    }
+
+    #expect(FileManager.default.fileExists(atPath: walPath))
+    #expect(FileManager.default.fileExists(atPath: shmPath))
+
+    try sourceDB.backupSQLite(to: destURL)
+
+    #expect(!FileManager.default.fileExists(atPath: walPath))
+    #expect(!FileManager.default.fileExists(atPath: shmPath))
+
+    let reopened = try DatabaseQueue(path: destURL.path)
+    let result = try reopened.read { db in
+        (
+            integrity: try String.fetchOne(db, sql: "PRAGMA integrity_check"),
+            ledgerIDs: try String.fetchAll(db, sql: "SELECT id FROM ledgers"),
+            ledgerNames: try String.fetchAll(db, sql: "SELECT name FROM ledgers")
+        )
+    }
+    #expect(result.integrity == "ok")
+    #expect(result.ledgerIDs == [sourceCtx.ledgerID.uuidString])
+    #expect(result.ledgerNames == ["个人账本"])
+}

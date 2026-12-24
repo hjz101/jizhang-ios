@@ -270,7 +270,10 @@ public final class DatabaseManager: Sendable {
         try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
 
         let tempURL = parentDir.appendingPathComponent(".\(UUID().uuidString).tmp.sqlite")
-        defer { try? fm.removeItem(at: tempURL) }
+        defer {
+            try? fm.removeItem(at: tempURL)
+            try? removeSQLiteSidecars(for: tempURL, fileManager: fm)
+        }
 
         let destQueue = try DatabaseQueue(path: tempURL.path)
         try writer.backup(to: destQueue)
@@ -280,6 +283,16 @@ public final class DatabaseManager: Sendable {
             _ = try fm.replaceItemAt(destinationURL, withItemAt: tempURL)
         } else {
             try fm.moveItem(at: tempURL, to: destinationURL)
+        }
+        // Clear any stale WAL/SHM/journal sidecars from a previously opened DB at destinationURL.
+        try removeSQLiteSidecars(for: destinationURL, fileManager: fm)
+    }
+
+    private static func removeSQLiteSidecars(for databaseURL: URL, fileManager: FileManager) throws {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecarPath = databaseURL.path + suffix
+            guard fileManager.fileExists(atPath: sidecarPath) else { continue }
+            try fileManager.removeItem(atPath: sidecarPath)
         }
     }
 
