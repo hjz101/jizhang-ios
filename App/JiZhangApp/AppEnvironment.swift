@@ -18,10 +18,16 @@ final class AppEnvironment {
         nonisolated static let appearanceMode = "jizhang.app.appearanceMode"
         nonisolated static let useOnDeviceAI = "jizhang.app.useOnDeviceAI"
         nonisolated static let byokConfiguration = "jizhang.app.byokConfiguration"
+        nonisolated static let workReminderEnabled = "jizhang.app.workReminderEnabled"
+        nonisolated static let workReminderHour = "jizhang.app.workReminderHour"
+        nonisolated static let workReminderMinute = "jizhang.app.workReminderMinute"
+        nonisolated static let workReminderWeekdays = "jizhang.app.workReminderWeekdays"
+        nonisolated static let pendingStagedImportPath = StagedBillImportStore.pendingStagedImportPathKey
     }
 
     private let userDefaults: UserDefaults
     private let externalDataObserver = ExternalDataObserver()
+    private let stagedImportObserver = ExternalDataObserver()
 
     let databaseURL: URL
     let backupsDirectoryURL: URL
@@ -61,6 +67,43 @@ final class AppEnvironment {
             }
         }
     }
+    var workReminderEnabled: Bool {
+        didSet {
+            userDefaults.set(workReminderEnabled, forKey: Keys.workReminderEnabled)
+        }
+    }
+    var workReminderHour: Int {
+        didSet {
+            let clamped = min(max(workReminderHour, 0), 23)
+            if workReminderHour != clamped {
+                workReminderHour = clamped
+                return
+            }
+            userDefaults.set(clamped, forKey: Keys.workReminderHour)
+        }
+    }
+    var workReminderMinute: Int {
+        didSet {
+            let clamped = min(max(workReminderMinute, 0), 59)
+            if workReminderMinute != clamped {
+                workReminderMinute = clamped
+                return
+            }
+            userDefaults.set(clamped, forKey: Keys.workReminderMinute)
+        }
+    }
+    var workReminderWeekdays: Set<Int> {
+        didSet {
+            let valid = workReminderWeekdays.filter { (1...7).contains($0) }
+            if workReminderWeekdays != valid {
+                workReminderWeekdays = valid
+                return
+            }
+            userDefaults.set(Array(valid).sorted(), forKey: Keys.workReminderWeekdays)
+        }
+    }
+    private(set) var pendingStagedImportURL: URL?
+    var pendingOpenWorkLogDate: String?
     private(set) var lastMutationAtMs: Int64 {
         didSet {
             userDefaults.set(lastMutationAtMs, forKey: Keys.lastMutationAtMs)
@@ -83,6 +126,7 @@ final class AppEnvironment {
     private(set) var columnMappingTemplateRepository: ColumnMappingTemplateRepository
     private(set) var importPipeline: ImportPipeline
     private(set) var pendingInboxRepository: PendingInboxRepository
+    private(set) var workLogRepository: WorkLogRepository
     private(set) var smartEntryCoordinator: SmartEntryCoordinator
 
     private nonisolated static let activeDatabaseBox = ActiveDatabaseBox()
@@ -132,6 +176,22 @@ final class AppEnvironment {
             .flatMap(AppAppearanceMode.init(rawValue:)) ?? .system
         self.useOnDeviceAI = Self.readUseOnDeviceAI(from: userDefaults)
         self.byokConfiguration = Self.readBYOKConfiguration(from: userDefaults)
+        self.workReminderEnabled = userDefaults.bool(forKey: Keys.workReminderEnabled)
+        self.workReminderHour = Self.readClampedInt(
+            from: userDefaults,
+            key: Keys.workReminderHour,
+            defaultValue: 21,
+            range: 0...23
+        )
+        self.workReminderMinute = Self.readClampedInt(
+            from: userDefaults,
+            key: Keys.workReminderMinute,
+            defaultValue: 0,
+            range: 0...59
+        )
+        self.workReminderWeekdays = Self.readWorkReminderWeekdays(from: userDefaults)
+        StagedBillImportStore.pruneExpired(olderThanHours: 24, userDefaults: userDefaults)
+        self.pendingStagedImportURL = StagedBillImportStore.loadPendingURL(userDefaults: userDefaults)
         self.lastMutationAtMs = storedMutationAtMs
         self.externalBackupCoordinator = ExternalBackupCoordinator(
             userDefaults: userDefaults,
@@ -175,6 +235,7 @@ final class AppEnvironment {
         self.columnMappingTemplateRepository = ColumnMappingTemplateRepository(database: db)
         self.importPipeline = ImportPipeline(database: db)
         self.pendingInboxRepository = PendingInboxRepository(database: db)
+        self.workLogRepository = WorkLogRepository(database: db)
         self.smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: db,
             merchantRuleRepository: merchantRuleRepo,
@@ -194,6 +255,34 @@ final class AppEnvironment {
                 }
             }
         )
+        self.stagedImportObserver.attach(
+            NotificationCenter.default.addObserver(
+                forName: .jiZhangStagedImportReceived,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshPendingStagedImportURL()
+                }
+            }
+        )
+    }
+
+    func refreshPendingStagedImportURL() {
+        pendingStagedImportURL = StagedBillImportStore.loadPendingURL(userDefaults: userDefaults)
+    }
+
+    func consumeStagedImportURL() -> URL? {
+        guard let url = pendingStagedImportURL else { return nil }
+        pendingStagedImportURL = nil
+        StagedBillImportStore.clearPendingURL(matching: url, userDefaults: userDefaults)
+        return url
+    }
+
+    func consumeOpenWorkLogDate() -> String? {
+        guard let date = pendingOpenWorkLogDate else { return nil }
+        pendingOpenWorkLogDate = nil
+        return date
     }
 
     func saveBYOKAPIKey(_ key: String) throws {
@@ -303,6 +392,7 @@ final class AppEnvironment {
         columnMappingTemplateRepository = ColumnMappingTemplateRepository(database: newDB)
         importPipeline = ImportPipeline(database: newDB)
         pendingInboxRepository = PendingInboxRepository(database: newDB)
+        workLogRepository = WorkLogRepository(database: newDB)
         smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: newDB,
             merchantRuleRepository: newMerchantRuleRepo,
@@ -331,6 +421,25 @@ final class AppEnvironment {
             return .defaultValue
         }
         return decoded
+    }
+
+    nonisolated private static func readClampedInt(
+        from userDefaults: UserDefaults,
+        key: String,
+        defaultValue: Int,
+        range: ClosedRange<Int>
+    ) -> Int {
+        guard let raw = userDefaults.object(forKey: key) as? NSNumber else {
+            return defaultValue
+        }
+        return min(max(raw.intValue, range.lowerBound), range.upperBound)
+    }
+
+    nonisolated private static func readWorkReminderWeekdays(from userDefaults: UserDefaults) -> Set<Int> {
+        guard let stored = userDefaults.array(forKey: Keys.workReminderWeekdays) as? [Int] else {
+            return [2, 3, 4, 5, 6]
+        }
+        return Set(stored.filter { (1...7).contains($0) })
     }
 
     nonisolated private static func makeSmartEntryCoordinator(

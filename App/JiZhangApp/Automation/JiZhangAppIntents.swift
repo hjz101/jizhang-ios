@@ -140,6 +140,38 @@ struct ParsePaymentScreenshotIntent: AppIntent {
     }
 }
 
+struct ImportBillFileIntent: AppIntent {
+    static let title: LocalizedStringResource = "智能导入账单文件"
+    static let description = IntentDescription("接收微信、支付宝或建行账单文件（ZIP/CSV/XLSX/PDF），打开账单导入中心进行智能识别。")
+    static let openAppWhenRun: Bool = true
+
+    @Parameter(
+        title: "账单文件",
+        supportedContentTypes: [
+            .zip,
+            .commaSeparatedText,
+            .pdf,
+            .spreadsheet
+        ]
+    )
+    var billFile: IntentFile
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let stagedURL = try StagedBillImportStore.stage(
+            data: billFile.data,
+            suggestedFilename: billFile.filename,
+            contentType: billFile.type
+        )
+        StagedBillImportStore.savePendingURL(stagedURL)
+        NotificationCenter.default.post(
+            name: .jiZhangStagedImportReceived,
+            object: nil,
+            userInfo: ["path": stagedURL.path]
+        )
+        return .result(dialog: IntentDialog("已收到账单文件，正在打开账单导入中心进行智能识别。"))
+    }
+}
+
 struct JiZhangAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -166,6 +198,14 @@ struct JiZhangAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "识别截图记账",
             systemImageName: "doc.text.viewfinder"
+        )
+        AppShortcut(
+            intent: ImportBillFileIntent(),
+            phrases: [
+                "用\(.applicationName)导入账单"
+            ],
+            shortTitle: "导入账单",
+            systemImageName: "tray.and.arrow.down.fill"
         )
     }
 }

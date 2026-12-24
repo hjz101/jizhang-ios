@@ -6,6 +6,12 @@ struct BillImportCenterView: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
 
+    let initialStagedFileURL: URL?
+
+    init(initialStagedFileURL: URL? = nil) {
+        self.initialStagedFileURL = initialStagedFileURL
+    }
+
     private enum PreviewFilter: String, CaseIterable, Identifiable {
         case all
         case selected
@@ -103,6 +109,8 @@ struct BillImportCenterView: View {
 
     @State private var statusMessage: String?
     @State private var errorMessage: String?
+    @State private var didConsumeInitialStagedFile = false
+    @State private var uncopiedExternalStagedURL: URL?
 
     private var currencyCode: String {
         activeLedger?.currencyCode ?? "CNY"
@@ -307,6 +315,24 @@ struct BillImportCenterView: View {
         }
         .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)") {
             loadReferenceData()
+        }
+        .task {
+            guard !didConsumeInitialStagedFile, let stagedURL = initialStagedFileURL else { return }
+            didConsumeInitialStagedFile = true
+            uncopiedExternalStagedURL = stagedURL
+            if loadedLedgerID != environment.activeLedgerID {
+                loadReferenceData()
+            }
+            stagePickedFile(stagedURL, cleanupExternalStagedURL: stagedURL)
+        }
+        .onDisappear {
+            if !didConsumeInitialStagedFile, let stagedURL = initialStagedFileURL {
+                didConsumeInitialStagedFile = true
+                StagedBillImportStore.removeStagedItem(at: stagedURL)
+            } else if let pendingExternal = uncopiedExternalStagedURL, !isBusy {
+                uncopiedExternalStagedURL = nil
+                StagedBillImportStore.removeStagedItem(at: pendingExternal)
+            }
         }
     }
 
@@ -1063,7 +1089,7 @@ struct BillImportCenterView: View {
         }
     }
 
-    private func stagePickedFile(_ sourceURL: URL) {
+    private func stagePickedFile(_ sourceURL: URL, cleanupExternalStagedURL: URL? = nil) {
         statusMessage = nil
         errorMessage = nil
         preview = nil
@@ -1089,8 +1115,16 @@ struct BillImportCenterView: View {
         Task {
             do {
                 let stagedURL = try await Task.detached(priority: .userInitiated) {
-                    try Self.copyWithSecurityScope(from: sourceURL, into: newSessionDir)
+                    defer {
+                        if let cleanupExternalStagedURL {
+                            StagedBillImportStore.removeStagedItem(at: cleanupExternalStagedURL)
+                        }
+                    }
+                    return try Self.copyWithSecurityScope(from: sourceURL, into: newSessionDir)
                 }.value
+                if let cleanupExternalStagedURL, uncopiedExternalStagedURL == cleanupExternalStagedURL {
+                    uncopiedExternalStagedURL = nil
+                }
                 guard generation == sessionGeneration else { return }
 
                 if stagedURL.pathExtension.lowercased() == "zip" {
@@ -1100,6 +1134,9 @@ struct BillImportCenterView: View {
                     processBillFile(at: stagedURL, displayName: sourceURL.lastPathComponent, generation: generation)
                 }
             } catch {
+                if let cleanupExternalStagedURL, uncopiedExternalStagedURL == cleanupExternalStagedURL {
+                    uncopiedExternalStagedURL = nil
+                }
                 guard generation == sessionGeneration else { return }
                 isBusy = false
                 tempSession.clear()
