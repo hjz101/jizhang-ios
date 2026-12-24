@@ -231,9 +231,10 @@ public struct UpcomingRecurringBill: Sendable, Equatable, Identifiable {
 }
 
 public struct DetectedSubscriptionCandidate: Sendable, Equatable, Identifiable {
-    public var id: String { normalizedKey }
+    public var id: String { "\(normalizedKey)|\(currencyCode)" }
     public let merchantDisplay: String
     public let normalizedKey: String
+    public let currencyCode: String
     public let suggestedFrequency: RecurringFrequency
     public let medianAmountMinor: Int64
     public let occurrenceCount: Int
@@ -245,6 +246,7 @@ public struct DetectedSubscriptionCandidate: Sendable, Equatable, Identifiable {
     public init(
         merchantDisplay: String,
         normalizedKey: String,
+        currencyCode: String = "CNY",
         suggestedFrequency: RecurringFrequency,
         medianAmountMinor: Int64,
         occurrenceCount: Int,
@@ -255,6 +257,7 @@ public struct DetectedSubscriptionCandidate: Sendable, Equatable, Identifiable {
     ) {
         self.merchantDisplay = merchantDisplay
         self.normalizedKey = normalizedKey
+        self.currencyCode = currencyCode
         self.suggestedFrequency = suggestedFrequency
         self.medianAmountMinor = medianAmountMinor
         self.occurrenceCount = occurrenceCount

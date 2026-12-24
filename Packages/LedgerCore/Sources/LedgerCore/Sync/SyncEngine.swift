@@ -150,9 +150,10 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
 
         if !pending.isEmpty {
             let batchIDs = Set(pending.map(\.id))
+            let sanitizedPending = pending.map(Self.sanitizeForOutboundPush)
             let pushResult: SyncPushResult
             do {
-                pushResult = try await adapter.push(ledgerID: ledgerID, changes: pending)
+                pushResult = try await adapter.push(ledgerID: ledgerID, changes: sanitizedPending)
             } catch {
                 let message = String(describing: error)
                 try recordPushFailure(ids: pending.map(\.id), errorMessage: message)
@@ -355,11 +356,34 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
         try database.writer.write { db in
             for id in ids {
                 try db.execute(
-                    sql: "UPDATE sync_outbox SET synced_at = ? WHERE id = ? AND synced_at IS NULL",
+                    sql: "UPDATE sync_outbox SET synced_at = ?, last_error = NULL WHERE id = ? AND synced_at IS NULL",
                     arguments: [syncedAt, id.uuidString]
                 )
             }
         }
+    }
+
+    private static func sanitizeForOutboundPush(_ change: OutboxChange) -> OutboxChange {
+        guard change.entityType == .transaction,
+              var tx = try? JSONDecoder().decode(Transaction.self, from: Data(change.payloadJSON.utf8)),
+              tx.salaryRecordID != nil || tx.importBatchID != nil else {
+            return change
+        }
+        // Private local-only FKs (`salary_record_id`, `import_batch_id`) must never leave the device.
+        tx.salaryRecordID = nil
+        tx.importBatchID = nil
+        guard let sanitizedJSON = try? encodeSyncPayload(tx) else {
+            return change
+        }
+        return OutboxChange(
+            id: change.id,
+            ledgerID: change.ledgerID,
+            entityType: change.entityType,
+            entityID: change.entityID,
+            operation: change.operation,
+            payloadJSON: sanitizedJSON,
+            createdAt: change.createdAt
+        )
     }
 
     // MARK: - Decode & Topological Sort
@@ -752,24 +776,42 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
             throw SyncEngineError.invalidPayload(entityType: conflict.entityType, entityID: conflict.entityID)
         }
 
-        if let salaryRecordID = tx.salaryRecordID {
-            let exists = try Bool.fetchOne(
-                db,
-                sql: "SELECT EXISTS(SELECT 1 FROM salary_records WHERE id = ?)",
-                arguments: [salaryRecordID.uuidString]
-            ) ?? false
-            if !exists { tx.salaryRecordID = nil }
-        }
-        if let importBatchID = tx.importBatchID {
-            let exists = try Bool.fetchOne(
-                db,
-                sql: "SELECT EXISTS(SELECT 1 FROM import_batches WHERE id = ?)",
-                arguments: [importBatchID.uuidString]
-            ) ?? false
-            if !exists { tx.importBatchID = nil }
+        let existing = try Transaction.filter(Column("id") == tx.id.uuidString).fetchOne(db)
+        if let existing {
+            tx.salaryRecordID = existing.salaryRecordID
+            tx.importBatchID = existing.importBatchID
+        } else {
+            if let salaryRecordID = tx.salaryRecordID {
+                let exists = try Bool.fetchOne(
+                    db,
+                    sql: "SELECT EXISTS(SELECT 1 FROM salary_records WHERE id = ?)",
+                    arguments: [salaryRecordID.uuidString]
+                ) ?? false
+                if !exists { tx.salaryRecordID = nil }
+            }
+            if let importBatchID = tx.importBatchID {
+                let exists = try Bool.fetchOne(
+                    db,
+                    sql: "SELECT EXISTS(SELECT 1 FROM import_batches WHERE id = ?)",
+                    arguments: [importBatchID.uuidString]
+                ) ?? false
+                if !exists { tx.importBatchID = nil }
+            }
         }
 
-        try persistRestored(tx, entityType: .transaction, conflict: conflict, actorID: actorID, in: db)
+        try persistRestored(
+            tx,
+            entityType: .transaction,
+            conflict: conflict,
+            actorID: actorID,
+            in: db,
+            sanitizingForOutbox: { restored in
+                var outbound = restored
+                outbound.salaryRecordID = nil
+                outbound.importBatchID = nil
+                return outbound
+            }
+        )
     }
 
     private func restoreRecord<T: SyncableRecord>(
@@ -799,7 +841,8 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
         entityType: SyncableEntityType,
         conflict: SyncConflict,
         actorID: UUID,
-        in db: Database
+        in db: Database,
+        sanitizingForOutbox: ((T) -> T)? = nil
     ) throws {
         let existing = try T.filter(Column("id") == record.id.uuidString).fetchOne(db)
         let nowMs = max(currentTimestampMs(), max(existing?.updatedAt ?? 0, conflict.winningUpdatedAt) + 1)
@@ -815,13 +858,14 @@ public struct SyncEngine: SyncEngineProtocol, Sendable {
             try restored.insert(db)
         }
 
+        let outbound = sanitizingForOutbox?(restored) ?? restored
         try SyncOutboxWriter.record(
             db,
             entityType: entityType,
             entityID: restored.id,
             ledgerID: restored.syncLedgerID,
             operation: .update,
-            payloadJSON: encodeSyncPayload(restored),
+            payloadJSON: encodeSyncPayload(outbound),
             nowMs: nowMs
         )
     }

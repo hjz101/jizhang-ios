@@ -93,10 +93,10 @@ import Testing
         try rawDB.execute(
             sql: """
             INSERT INTO recurring_rules (
-                id, ledger_id, title, kind, frequency, interval_count, next_due_at,
+                id, ledger_id, title, kind, frequency, interval_count, next_due_at, anchor_day,
                 amount_minor, currency_code, account_id, category_id, auto_post, is_active,
                 created_by, updated_by, created_at, updated_at, sync_version
-            ) VALUES (?, ?, '房租', 'expense', 'monthly', 1, ?, 500000, 'CNY', ?, ?, 0, 1, ?, ?, ?, ?, 0)
+            ) VALUES (?, ?, '房租', 'expense', 'monthly', 1, ?, 31, 500000, 'CNY', ?, ?, 0, 1, ?, ?, ?, ?, 0)
             """,
             arguments: [
                 UUID().uuidString, ctx.ledgerID.uuidString, nowMs + 86_400_000,
@@ -133,9 +133,22 @@ import Testing
     let snapshotPayload = try JSONDecoder().decode(SnapshotExportPayload.self, from: snapshotJSON)
     #expect(snapshotPayload.ledgers.count == 1)
     #expect(snapshotPayload.recurringRules.count == 1)
+    #expect(snapshotPayload.recurringRules[0].anchorDay == 31)
     #expect(snapshotPayload.salaryRecords.count == 1)
     #expect(snapshotPayload.budgets.count == 1)
     #expect(snapshotPayload.transactionSplits.count == 2)
+
+    // Pre-v4 JSON exports without anchor_day still decode cleanly.
+    var legacyRuleJSON = try #require(
+        try JSONEncoder().encode(snapshotPayload.recurringRules[0]) as Data?
+    )
+    var legacyRuleDict = try #require(
+        JSONSerialization.jsonObject(with: legacyRuleJSON) as? [String: Any]
+    )
+    legacyRuleDict.removeValue(forKey: "anchor_day")
+    legacyRuleJSON = try JSONSerialization.data(withJSONObject: legacyRuleDict)
+    let decodedLegacyRule = try JSONDecoder().decode(RecurringRuleSnapshot.self, from: legacyRuleJSON)
+    #expect(decodedLegacyRule.anchorDay == nil)
 
     // Mutate live DB after snapshot so restore proves rollback to exact snapshot state.
     _ = try txRepo.createExpense(

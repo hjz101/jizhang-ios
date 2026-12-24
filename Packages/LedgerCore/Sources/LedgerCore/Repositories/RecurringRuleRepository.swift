@@ -289,6 +289,14 @@ public struct RecurringRuleRepository: Sendable {
                 throw RecurringRepositoryError.invalidIntervalCount
             }
 
+            _ = try fetchActiveAccount(in: db, ledgerID: rule.ledgerID, accountID: rule.accountID)
+            if rule.kind == .transfer {
+                guard let counterpartyID = rule.counterpartyAccountID, counterpartyID != rule.accountID else {
+                    throw RecurringRepositoryError.transferRequiresDistinctCounterparty
+                }
+                _ = try fetchActiveAccount(in: db, ledgerID: rule.ledgerID, accountID: counterpartyID)
+            }
+
             let effectiveOccurredAt = occurredAt ?? rule.nextDueAt
             let postedTransaction: Transaction
             switch rule.kind {
@@ -340,6 +348,9 @@ public struct RecurringRuleRepository: Sendable {
                 throw RecurringRepositoryError.unsupportedAutoPostKind(.salaryCredit)
             }
 
+            if rule.anchorDay == nil, rule.frequency == .monthly || rule.frequency == .yearly {
+                rule.anchorDay = anchorDay(for: rule.nextDueAt, frequency: rule.frequency)
+            }
             let nextDueMs = try advanceDueDate(
                 fromMs: rule.nextDueAt,
                 frequency: rule.frequency,
@@ -387,6 +398,7 @@ public struct RecurringRuleRepository: Sendable {
                 SELECT t.amount_minor,
                        t.occurred_at,
                        t.account_id,
+                       a.currency_code,
                        t.category_id,
                        t.merchant,
                        t.note,
@@ -398,6 +410,7 @@ public struct RecurringRuleRepository: Sendable {
                              AND r.deleted_at IS NULL
                        ), 0) AS refunded_minor
                 FROM transactions t
+                INNER JOIN accounts a ON a.id = t.account_id
                 WHERE t.ledger_id = ?
                   AND t.kind = 'expense'
                   AND t.deleted_at IS NULL
@@ -412,6 +425,7 @@ public struct RecurringRuleRepository: Sendable {
                 sql: """
                 SELECT title FROM recurring_rules
                 WHERE ledger_id = ?
+                  AND kind = 'expense'
                   AND is_active = 1
                   AND deleted_at IS NULL
                 """,
@@ -422,7 +436,12 @@ public struct RecurringRuleRepository: Sendable {
 
         let trackedKeys = Set(activeRuleTitles.map(Self.normalizeKey).filter { !$0.isEmpty })
 
-        var grouped: [String: [CandidateExpenseRow]] = [:]
+        struct CandidateGroupKey: Hashable {
+            let normalizedKey: String
+            let currencyCode: String
+        }
+
+        var grouped: [CandidateGroupKey: [CandidateExpenseRow]] = [:]
         for row in rows {
             guard row.amountMinor > 0, row.refundedMinor < row.amountMinor else {
                 continue
@@ -434,11 +453,11 @@ public struct RecurringRuleRepository: Sendable {
             guard !key.isEmpty, !trackedKeys.contains(key) else {
                 continue
             }
-            grouped[key, default: []].append(row)
+            grouped[CandidateGroupKey(normalizedKey: key, currencyCode: row.currencyCode), default: []].append(row)
         }
 
         var candidates: [DetectedSubscriptionCandidate] = []
-        for (key, group) in grouped {
+        for (groupKey, group) in grouped {
             guard group.count >= 2 else { continue }
 
             let amounts = group.map(\.amountMinor)
@@ -480,7 +499,8 @@ public struct RecurringRuleRepository: Sendable {
             candidates.append(
                 DetectedSubscriptionCandidate(
                     merchantDisplay: display,
-                    normalizedKey: key,
+                    normalizedKey: groupKey.normalizedKey,
+                    currencyCode: groupKey.currencyCode,
                     suggestedFrequency: suggestedFrequency,
                     medianAmountMinor: median,
                     occurrenceCount: group.count,
@@ -496,7 +516,10 @@ public struct RecurringRuleRepository: Sendable {
             if lhs.estimatedNextDueAt != rhs.estimatedNextDueAt {
                 return lhs.estimatedNextDueAt < rhs.estimatedNextDueAt
             }
-            return lhs.normalizedKey < rhs.normalizedKey
+            if lhs.normalizedKey != rhs.normalizedKey {
+                return lhs.normalizedKey < rhs.normalizedKey
+            }
+            return lhs.currencyCode < rhs.currencyCode
         }
     }
 
@@ -506,6 +529,7 @@ public struct RecurringRuleRepository: Sendable {
         let amountMinor: Int64
         let occurredAt: Int64
         let accountID: UUID
+        let currencyCode: String
         let categoryID: UUID?
         let merchant: String?
         let note: String?
@@ -519,6 +543,7 @@ public struct RecurringRuleRepository: Sendable {
                 throw DatabaseError(resultCode: .SQLITE_MISMATCH, message: "Invalid account_id UUID: \(accountString)")
             }
             self.accountID = accountID
+            self.currencyCode = row["currency_code"]
             if let categoryString: String = row["category_id"] {
                 guard let categoryID = UUID(uuidString: categoryString) else {
                     throw DatabaseError(resultCode: .SQLITE_MISMATCH, message: "Invalid category_id UUID: \(categoryString)")

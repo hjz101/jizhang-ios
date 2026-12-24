@@ -495,7 +495,7 @@ struct SyncStatusView: View {
         let targetLedgerID = environment.activeLedgerID
         do {
             let ledgers = try environment.ledgerRepository.listLedgers()
-            let ledger = ledgers.first(where: { $0.id == targetLedgerID }) ?? ledgers.first
+            let ledger = ledgers.first(where: { $0.id == targetLedgerID })
             guard environment.activeLedgerID == targetLedgerID else { return }
 
             activeLedger = ledger
@@ -856,7 +856,9 @@ private enum SyncContractSelfCheck {
                 actorID: userA
             )
             let unresolvedAfterRestoreA = try syncA.listConflicts(ledgerID: sharedLedger.id, includeResolved: false).count
-            let resolvedAfterRestoreA = try syncA.listConflicts(ledgerID: sharedLedger.id, includeResolved: true).count
+            let resolvedAfterRestoreA = try syncA.listConflicts(ledgerID: sharedLedger.id, includeResolved: true)
+                .filter(\.resolved)
+                .count
             conflictsResolved = resolvedAfterRestoreA
 
             let pushRestoreA = try await syncA.sync(ledgerID: sharedLedger.id, adapter: adapterA)

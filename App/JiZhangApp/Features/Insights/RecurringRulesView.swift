@@ -317,7 +317,9 @@ struct RecurringRulesView: View {
             guard let suggestedAccount else { return "原账户不可用" }
             return suggestedAccount.isArchived ? "\(suggestedAccount.name)（已归档）" : suggestedAccount.name
         }()
-        let amountCurrency = suggestedAccount?.currencyCode ?? currencyCode
+        let amountCurrency = candidate.currencyCode.isEmpty
+            ? (suggestedAccount?.currencyCode ?? currencyCode)
+            : candidate.currencyCode
 
         return HStack(alignment: .center, spacing: 10) {
             Image(systemName: "sparkles")

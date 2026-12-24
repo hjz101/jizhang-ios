@@ -1300,3 +1300,202 @@ func annualReviewAggregatesFullYearTopCategoriesPeakMonthAndYoY() throws {
     #expect(emptyAnnual.peakExpenseMonth == nil)
     #expect(emptyAnnual.topCategories.isEmpty)
 }
+
+@Test("postDueRule rejects archived accounts and backfills legacy nil anchorDay")
+func postDueRuleRejectsArchivedAccountsAndBackfillsLegacyAnchorDay() throws {
+    let env = try makeRecurringTestEnv()
+
+    let archivedSource = try env.accountRepo.createAccount(
+        CreateAccountInput(
+            ledgerID: env.ctx.ledgerID,
+            name: "已归档扣款卡",
+            type: .debitCard,
+            initialBalanceMinor: 100_000,
+            actorID: env.ctx.userID
+        )
+    )
+    let sourceRule = try env.recurringRepo.createRule(
+        CreateRecurringRuleInput(
+            ledgerID: env.ctx.ledgerID,
+            title: "归档源账户规则",
+            kind: .expense,
+            frequency: .monthly,
+            nextDueAt: utcMs(year: 2026, month: 4, day: 10),
+            amountMinor: 5_000,
+            accountID: archivedSource.id,
+            categoryID: env.housingCategory.id,
+            actorID: env.ctx.userID
+        )
+    )
+    _ = try env.accountRepo.setAccountArchived(id: archivedSource.id, isArchived: true, actorID: env.ctx.userID)
+    #expect(throws: RecurringRepositoryError.accountArchived(archivedSource.id)) {
+        try env.recurringRepo.postDueRule(id: sourceRule.id, actorID: env.ctx.userID)
+    }
+
+    let archivedTarget = try env.accountRepo.createAccount(
+        CreateAccountInput(
+            ledgerID: env.ctx.ledgerID,
+            name: "已归档目标卡",
+            type: .debitCard,
+            initialBalanceMinor: 0,
+            actorID: env.ctx.userID
+        )
+    )
+    let transferRule = try env.recurringRepo.createRule(
+        CreateRecurringRuleInput(
+            ledgerID: env.ctx.ledgerID,
+            title: "归档目标账户转账",
+            kind: .transfer,
+            frequency: .monthly,
+            nextDueAt: utcMs(year: 2026, month: 4, day: 10),
+            amountMinor: 10_000,
+            accountID: env.debitCard.id,
+            counterpartyAccountID: archivedTarget.id,
+            actorID: env.ctx.userID
+        )
+    )
+    _ = try env.accountRepo.setAccountArchived(id: archivedTarget.id, isArchived: true, actorID: env.ctx.userID)
+    #expect(throws: RecurringRepositoryError.accountArchived(archivedTarget.id)) {
+        try env.recurringRepo.postDueRule(id: transferRule.id, actorID: env.ctx.userID)
+    }
+
+    // Legacy pre-v4 monthly rule with anchor_day = NULL backfills 31 across Jan 31 -> Feb 28 -> Mar 31.
+    let legacyRuleID = UUID()
+    let jan31Ms = utcMs(year: 2026, month: 1, day: 31, hour: 10, minute: 0, second: 0)
+    try env.db.writer.write { db in
+        try db.execute(
+            sql: """
+            INSERT INTO recurring_rules (
+                id, ledger_id, title, kind, frequency, interval_count, next_due_at, anchor_day,
+                amount_minor, currency_code, account_id, category_id, auto_post, is_active,
+                created_by, updated_by, created_at, updated_at, sync_version
+            ) VALUES (?, ?, '旧版月末房租', 'expense', 'monthly', 1, ?, NULL, 400000, 'CNY', ?, ?, 0, 1, ?, ?, ?, ?, 0)
+            """,
+            arguments: [
+                legacyRuleID.uuidString,
+                env.ctx.ledgerID.uuidString,
+                jan31Ms,
+                env.debitCard.id.uuidString,
+                env.housingCategory.id.uuidString,
+                env.ctx.userID.uuidString,
+                env.ctx.userID.uuidString,
+                jan31Ms,
+                jan31Ms
+            ]
+        )
+    }
+
+    let firstPost = try env.recurringRepo.postDueRule(id: legacyRuleID, actorID: env.ctx.userID)
+    #expect(firstPost.updatedRule.anchorDay == 31)
+    #expect(firstPost.updatedRule.nextDueAt == utcMs(year: 2026, month: 2, day: 28, hour: 10, minute: 0, second: 0))
+
+    let secondPost = try env.recurringRepo.postDueRule(id: legacyRuleID, actorID: env.ctx.userID)
+    #expect(secondPost.updatedRule.anchorDay == 31)
+    #expect(secondPost.updatedRule.nextDueAt == utcMs(year: 2026, month: 3, day: 31, hour: 10, minute: 0, second: 0))
+
+    let persisted = try #require(
+        try env.recurringRepo.listRules(ledgerID: env.ctx.ledgerID).first { $0.id == legacyRuleID }
+    )
+    #expect(persisted.anchorDay == 31)
+    let ruleOutbox = try fetchOutboxRows(db: env.db, entityType: "recurring_rule")
+    let latestOutbox = try #require(ruleOutbox.last { $0.entityID == legacyRuleID.uuidString })
+    #expect(try decodeRule(latestOutbox.payloadJSON).anchorDay == 31)
+}
+
+@Test("detectSubscriptionCandidates isolates currencies and ignores non-expense active rules")
+func detectSubscriptionCandidatesIsolatesCurrenciesAndIgnoresNonExpenseRules() throws {
+    let env = try makeRecurringTestEnv()
+    let referenceDate = utcDate(year: 2026, month: 6, day: 1, hour: 12, minute: 0)
+
+    let usdCard = try env.accountRepo.createAccount(
+        CreateAccountInput(
+            ledgerID: env.ctx.ledgerID,
+            name: "美元信用卡",
+            type: .debitCard,
+            currencyCode: "USD",
+            initialBalanceMinor: 100_000,
+            actorID: env.ctx.userID
+        )
+    )
+
+    // Same merchant charged monthly in both CNY and USD must produce two separate candidates.
+    for month in [4, 5] {
+        _ = try env.txRepo.createExpense(CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debitCard.id,
+            categoryID: env.housingCategory.id,
+            amountMinor: 15_000,
+            occurredAtMs: utcMs(year: 2026, month: month, day: 10),
+            merchant: "Cloud Pro",
+            actorID: env.ctx.userID
+        ))
+        _ = try env.txRepo.createExpense(CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: usdCard.id,
+            categoryID: env.housingCategory.id,
+            amountMinor: 2_000,
+            occurredAtMs: utcMs(year: 2026, month: month, day: 10),
+            merchant: "Cloud Pro",
+            actorID: env.ctx.userID
+        ))
+    }
+
+    // Expense merchant "房租" with active non-expense rules must still be detected.
+    for month in [4, 5] {
+        _ = try env.txRepo.createExpense(CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debitCard.id,
+            categoryID: env.housingCategory.id,
+            amountMinor: 350_000,
+            occurredAtMs: utcMs(year: 2026, month: month, day: 1),
+            merchant: "房租",
+            actorID: env.ctx.userID
+        ))
+    }
+    _ = try env.recurringRepo.createRule(CreateRecurringRuleInput(
+        ledgerID: env.ctx.ledgerID,
+        title: "房租",
+        kind: .income,
+        frequency: .monthly,
+        nextDueAt: utcMs(year: 2026, month: 6, day: 1),
+        amountMinor: 350_000,
+        accountID: env.debitCard.id,
+        categoryID: env.salaryCategory.id,
+        actorID: env.ctx.userID
+    ))
+    _ = try env.recurringRepo.createRule(CreateRecurringRuleInput(
+        ledgerID: env.ctx.ledgerID,
+        title: "房租",
+        kind: .transfer,
+        frequency: .monthly,
+        nextDueAt: utcMs(year: 2026, month: 6, day: 1),
+        amountMinor: 350_000,
+        accountID: env.debitCard.id,
+        counterpartyAccountID: env.savingsCard.id,
+        actorID: env.ctx.userID
+    ))
+    _ = try env.recurringRepo.createRule(CreateRecurringRuleInput(
+        ledgerID: env.ctx.ledgerID,
+        title: "房租",
+        kind: .salaryCredit,
+        frequency: .monthly,
+        nextDueAt: utcMs(year: 2026, month: 6, day: 1),
+        amountMinor: 350_000,
+        accountID: env.debitCard.id,
+        categoryID: env.salaryCategory.id,
+        actorID: env.ctx.userID
+    ))
+
+    let candidates = try env.recurringRepo.detectSubscriptionCandidates(
+        ledgerID: env.ctx.ledgerID,
+        referenceDate: referenceDate
+    )
+    let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
+
+    #expect(Set(byID.keys) == Set(["cloudpro|CNY", "cloudpro|USD", "房租|CNY"]))
+    #expect(byID["cloudpro|CNY"]?.currencyCode == "CNY")
+    #expect(byID["cloudpro|CNY"]?.medianAmountMinor == 15_000)
+    #expect(byID["cloudpro|USD"]?.currencyCode == "USD")
+    #expect(byID["cloudpro|USD"]?.medianAmountMinor == 2_000)
+    #expect(byID["房租|CNY"]?.medianAmountMinor == 350_000)
+}

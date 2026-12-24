@@ -72,6 +72,7 @@ public struct RecurringRuleSnapshot: Codable, FetchableRecord, TableRecord, Send
     public var frequency: String
     public var intervalCount: Int
     public var nextDueAt: Int64
+    public var anchorDay: Int?
     public var amountMinor: Int64
     public var currencyCode: String
     public var accountID: UUID
@@ -95,6 +96,7 @@ public struct RecurringRuleSnapshot: Codable, FetchableRecord, TableRecord, Send
         case frequency
         case intervalCount = "interval_count"
         case nextDueAt = "next_due_at"
+        case anchorDay = "anchor_day"
         case amountMinor = "amount_minor"
         case currencyCode = "currency_code"
         case accountID = "account_id"

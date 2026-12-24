@@ -570,6 +570,24 @@ private func balancesByAccountID(_ db: DatabaseManager, ledgerID: UUID) throws -
     let retrySummary = try await syncEngine.sync(ledgerID: ledger.id, adapter: flaky)
     #expect(retrySummary.pushedCount == pendingInitial)
     #expect(try syncEngine.pendingOutboxCount(ledgerID: ledger.id) == 0)
+
+    let rowsAfterSuccess = try await db.reader.read { db -> [(lastError: String?, syncedAt: Int64?)] in
+        try Row.fetchAll(
+            db,
+            sql: "SELECT last_error, synced_at FROM sync_outbox WHERE ledger_id = ?",
+            arguments: [ledger.id.uuidString]
+        ).map { row in
+            (
+                lastError: row["last_error"],
+                syncedAt: row["synced_at"]
+            )
+        }
+    }
+    #expect(rowsAfterSuccess.count == pendingInitial)
+    for row in rowsAfterSuccess {
+        #expect(row.syncedAt != nil)
+        #expect(row.lastError == nil)
+    }
 }
 
 @Test func privateTablesAndCrossLedgerChangesNeverLeakAcrossSyncBoundary() async throws {
@@ -657,6 +675,7 @@ private func balancesByAccountID(_ db: DatabaseManager, ledgerID: UUID) throws -
         CreateAccountInput(ledgerID: sharedLedger.id, name: "买菜卡", type: .debitCard, initialBalanceMinor: 20_000, actorID: userA)
     )
     let sharedBatchID = UUID()
+    let sharedSalaryID = UUID()
     let importedTx = Transaction(
         ledgerID: sharedLedger.id,
         kind: .expense,
@@ -666,6 +685,19 @@ private func balancesByAccountID(_ db: DatabaseManager, ledgerID: UUID) throws -
         categoryID: sharedFood.id,
         note: "导入消费",
         importBatchID: sharedBatchID,
+        createdBy: userA,
+        updatedBy: userA,
+        createdAt: nowMs,
+        updatedAt: nowMs
+    )
+    let salaryTx = Transaction(
+        ledgerID: sharedLedger.id,
+        kind: .income,
+        amountMinor: 100_000,
+        occurredAt: nowMs,
+        accountID: sharedCard.id,
+        note: "工资入账",
+        salaryRecordID: sharedSalaryID,
         createdBy: userA,
         updatedBy: userA,
         createdAt: nowMs,
@@ -681,7 +713,17 @@ private func balancesByAccountID(_ db: DatabaseManager, ledgerID: UUID) throws -
             """,
             arguments: [sharedBatchID.uuidString, sharedLedger.id.uuidString, nowMs, nowMs]
         )
+        try db.execute(
+            sql: """
+            INSERT INTO salary_records (
+                id, ledger_id, year_month, pay_date_ms, salary_account_id,
+                gross_minor, net_pay_minor, created_at, updated_at
+            ) VALUES (?, ?, '2026-06', ?, ?, 100000, 100000, ?, ?)
+            """,
+            arguments: [sharedSalaryID.uuidString, sharedLedger.id.uuidString, nowMs, sharedCard.id.uuidString, nowMs, nowMs]
+        )
         try importedTx.insert(db)
+        try salaryTx.insert(db)
         try SyncOutboxWriter.record(
             db,
             entityType: .transaction,
@@ -691,12 +733,42 @@ private func balancesByAccountID(_ db: DatabaseManager, ledgerID: UUID) throws -
             payloadJSON: try encodeSyncPayload(importedTx),
             nowMs: nowMs
         )
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: salaryTx.id,
+            ledgerID: sharedLedger.id,
+            operation: .insert,
+            payloadJSON: try encodeSyncPayload(salaryTx),
+            nowMs: nowMs
+        )
     }
 
     // Sync shared ledger A -> B.
     _ = try await syncA.sync(ledgerID: sharedLedger.id, adapter: adapterA)
     let pullB = try await syncB.sync(ledgerID: sharedLedger.id, adapter: adapterB)
     #expect(pullB.appliedCount > 0)
+
+    // Outbound push must sanitize private FK UUIDs before reaching the relay while leaving local outbox untouched.
+    let relayChanges = await relay.pull(ledgerID: sharedLedger.id, forDeviceID: "audit-inspector", since: nil).remoteChanges
+    let pushedTxChanges = relayChanges.filter { $0.entityType == .transaction }
+    #expect(pushedTxChanges.count == 2)
+    for change in pushedTxChanges {
+        let object = try #require(
+            JSONSerialization.jsonObject(with: Data(change.payloadJSON.utf8)) as? [String: Any]
+        )
+        #expect(object["salary_record_id"] == nil || object["salary_record_id"] is NSNull)
+        #expect(object["import_batch_id"] == nil || object["import_batch_id"] is NSNull)
+    }
+    let localOutboxPayloads = try await dbA.reader.read { db in
+        try String.fetchAll(
+            db,
+            sql: "SELECT payload_json FROM sync_outbox WHERE ledger_id = ? AND entity_type = 'transaction' AND entity_id IN (?, ?)",
+            arguments: [sharedLedger.id.uuidString, importedTx.id.uuidString, salaryTx.id.uuidString]
+        )
+    }
+    #expect(localOutboxPayloads.contains { $0.contains(sharedBatchID.uuidString) })
+    #expect(localOutboxPayloads.contains { $0.contains(sharedSalaryID.uuidString) })
 
     // Verify zero private rows leaked and personal ledger is absent on Device B.
     let countsB = try await dbB.reader.read { db in
@@ -712,6 +784,11 @@ private func balancesByAccountID(_ db: DatabaseManager, ledgerID: UUID) throws -
                 db,
                 sql: "SELECT import_batch_id FROM transactions WHERE id = ?",
                 arguments: [importedTx.id.uuidString]
+            ),
+            salaryTxRecordID: try String.fetchOne(
+                db,
+                sql: "SELECT salary_record_id FROM transactions WHERE id = ?",
+                arguments: [salaryTx.id.uuidString]
             )
         )
     }
@@ -723,6 +800,7 @@ private func balancesByAccountID(_ db: DatabaseManager, ledgerID: UUID) throws -
     #expect(countsB.inboxItems == 0)
     #expect(countsB.templates == 0)
     #expect(countsB.importedTxBatchID == nil)
+    #expect(countsB.salaryTxRecordID == nil)
 
     // Cross-ledger rejection: injecting personal ledger's salary transaction while syncing shared ledger throws.
     let netPayTx = try #require(slip.netPayTransaction)
@@ -910,4 +988,223 @@ private func balancesByAccountID(_ db: DatabaseManager, ledgerID: UUID) throws -
     }
     #expect(persistedCount == 0)
     #expect(try syncEngine.lastCursor(ledgerID: sharedLedger.id, adapterID: "static_pull") == nil)
+}
+
+@Test func restoringDiscardedPartnerSnapshotPreservesLocalOnlyLinksAndSanitizesOutbox() async throws {
+    let dbA = try DatabaseManager.inMemory()
+    let dbB = try DatabaseManager.inMemory()
+    let syncA = SyncEngine(database: dbA)
+    let syncB = SyncEngine(database: dbB)
+    let relay = InMemorySyncRelay()
+    let adapterA = MockSyncAdapter(relay: relay, deviceID: "device-a", adapterID: "relay")
+    let adapterB = MockSyncAdapter(relay: relay, deviceID: "device-b", adapterID: "relay")
+
+    let userA = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+    let userB = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+    let ledger = try LedgerRepository(database: dbA).createLedger(name: "共享账本", kind: .sharedReserved, ownerID: userA)
+    let food = try #require(LedgerRepository(database: dbA).listCategories(ledgerID: ledger.id).first { $0.name == "餐饮" })
+    let card = try AccountRepository(database: dbA).createAccount(
+        CreateAccountInput(ledgerID: ledger.id, name: "联名卡", type: .debitCard, initialBalanceMinor: 50_000, actorID: userA)
+    )
+    let nowMs = makeUTCDateMs(year: 2026, month: 6, day: 20)
+    let batchID = UUID()
+    let salaryID = UUID()
+    let importedTx = Transaction(
+        ledgerID: ledger.id,
+        kind: .expense,
+        amountMinor: 4_200,
+        occurredAt: nowMs,
+        accountID: card.id,
+        categoryID: food.id,
+        note: "初始备注",
+        importBatchID: batchID,
+        createdBy: userA,
+        updatedBy: userA,
+        createdAt: nowMs,
+        updatedAt: nowMs
+    )
+    let salaryTx = Transaction(
+        ledgerID: ledger.id,
+        kind: .income,
+        amountMinor: 100_000,
+        occurredAt: nowMs,
+        accountID: card.id,
+        note: "初始薪资",
+        salaryRecordID: salaryID,
+        createdBy: userA,
+        updatedBy: userA,
+        createdAt: nowMs,
+        updatedAt: nowMs
+    )
+    try await dbA.writer.write { db in
+        try db.execute(
+            sql: """
+            INSERT INTO import_batches (
+                id, ledger_id, source_platform, file_name, imported_count, skipped_duplicate_count,
+                status, created_at, updated_at
+            ) VALUES (?, ?, 'wechat', 'wechat.csv', 1, 0, 'completed', ?, ?)
+            """,
+            arguments: [batchID.uuidString, ledger.id.uuidString, nowMs, nowMs]
+        )
+        try db.execute(
+            sql: """
+            INSERT INTO salary_records (
+                id, ledger_id, year_month, pay_date_ms, salary_account_id,
+                gross_minor, net_pay_minor, created_at, updated_at
+            ) VALUES (?, ?, '2026-06', ?, ?, 100000, 100000, ?, ?)
+            """,
+            arguments: [salaryID.uuidString, ledger.id.uuidString, nowMs, card.id.uuidString, nowMs, nowMs]
+        )
+        try importedTx.insert(db)
+        try salaryTx.insert(db)
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: importedTx.id,
+            ledgerID: ledger.id,
+            operation: .insert,
+            payloadJSON: try encodeSyncPayload(importedTx),
+            nowMs: nowMs
+        )
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: salaryTx.id,
+            ledgerID: ledger.id,
+            operation: .insert,
+            payloadJSON: try encodeSyncPayload(salaryTx),
+            nowMs: nowMs
+        )
+    }
+
+    _ = try await syncA.sync(ledgerID: ledger.id, adapter: adapterA)
+    _ = try await syncB.sync(ledgerID: ledger.id, adapter: adapterB)
+
+    // Device A wins by later timestamp so Device B's edit (with nil local-only FKs) is archived on A.
+    let baseTime = nowMs + 1_000
+    try await dbA.writer.write { db in
+        var localImported = try #require(try Transaction.filter(Column("id") == importedTx.id.uuidString).fetchOne(db))
+        localImported.amountMinor = 4_800
+        localImported.note = "A较新"
+        localImported.updatedAt = baseTime + 500
+        localImported.updatedBy = userA
+        localImported.syncVersion += 1
+        try localImported.update(db)
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: localImported.id,
+            ledgerID: ledger.id,
+            operation: .update,
+            payloadJSON: try encodeSyncPayload(localImported),
+            nowMs: localImported.updatedAt
+        )
+
+        var localSalary = try #require(try Transaction.filter(Column("id") == salaryTx.id.uuidString).fetchOne(db))
+        localSalary.amountMinor = 110_000
+        localSalary.note = "A薪资较新"
+        localSalary.updatedAt = baseTime + 500
+        localSalary.updatedBy = userA
+        localSalary.syncVersion += 1
+        try localSalary.update(db)
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: localSalary.id,
+            ledgerID: ledger.id,
+            operation: .update,
+            payloadJSON: try encodeSyncPayload(localSalary),
+            nowMs: localSalary.updatedAt
+        )
+    }
+
+    try await dbB.writer.write { db in
+        var partnerImported = try #require(try Transaction.filter(Column("id") == importedTx.id.uuidString).fetchOne(db))
+        partnerImported.amountMinor = 4_500
+        partnerImported.note = "B待恢复"
+        partnerImported.updatedAt = baseTime
+        partnerImported.updatedBy = userB
+        partnerImported.syncVersion += 1
+        try partnerImported.update(db)
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: partnerImported.id,
+            ledgerID: ledger.id,
+            operation: .update,
+            payloadJSON: try encodeSyncPayload(partnerImported),
+            nowMs: partnerImported.updatedAt
+        )
+
+        var partnerSalary = try #require(try Transaction.filter(Column("id") == salaryTx.id.uuidString).fetchOne(db))
+        partnerSalary.amountMinor = 105_000
+        partnerSalary.note = "B薪资待恢复"
+        partnerSalary.updatedAt = baseTime
+        partnerSalary.updatedBy = userB
+        partnerSalary.syncVersion += 1
+        try partnerSalary.update(db)
+        try SyncOutboxWriter.record(
+            db,
+            entityType: .transaction,
+            entityID: partnerSalary.id,
+            ledgerID: ledger.id,
+            operation: .update,
+            payloadJSON: try encodeSyncPayload(partnerSalary),
+            nowMs: partnerSalary.updatedAt
+        )
+    }
+
+    _ = try await syncB.sync(ledgerID: ledger.id, adapter: adapterB)
+    _ = try await syncA.sync(ledgerID: ledger.id, adapter: adapterA)
+
+    let conflictsA = try syncA.listConflicts(ledgerID: ledger.id, includeResolved: false)
+    #expect(conflictsA.count == 2)
+    for conflict in conflictsA {
+        try syncA.resolveConflict(id: conflict.id, choice: .restoreDiscardedSnapshot, actorID: userA)
+    }
+
+    let restoredImportedA = try #require(try await dbA.reader.read { db in
+        try Transaction.filter(Column("id") == importedTx.id.uuidString).fetchOne(db)
+    })
+    let restoredSalaryA = try #require(try await dbA.reader.read { db in
+        try Transaction.filter(Column("id") == salaryTx.id.uuidString).fetchOne(db)
+    })
+    #expect(restoredImportedA.amountMinor == 4_500)
+    #expect(restoredImportedA.note == "B待恢复")
+    #expect(restoredImportedA.importBatchID == batchID)
+    #expect(restoredSalaryA.amountMinor == 105_000)
+    #expect(restoredSalaryA.note == "B薪资待恢复")
+    #expect(restoredSalaryA.salaryRecordID == salaryID)
+
+    // Newly queued restoration outbox rows must not include private FK keys.
+    let pendingRestorePayloads = try await dbA.reader.read { db in
+        try String.fetchAll(
+            db,
+            sql: "SELECT payload_json FROM sync_outbox WHERE ledger_id = ? AND entity_type = 'transaction' AND synced_at IS NULL",
+            arguments: [ledger.id.uuidString]
+        )
+    }
+    #expect(pendingRestorePayloads.count == 2)
+    for payload in pendingRestorePayloads {
+        let object = try #require(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])
+        #expect(object["salary_record_id"] == nil || object["salary_record_id"] is NSNull)
+        #expect(object["import_batch_id"] == nil || object["import_batch_id"] is NSNull)
+    }
+
+    // Restored edits propagate to Device B without leaking local-only FKs.
+    _ = try await syncA.sync(ledgerID: ledger.id, adapter: adapterA)
+    _ = try await syncB.sync(ledgerID: ledger.id, adapter: adapterB)
+
+    let restoredImportedB = try #require(try await dbB.reader.read { db in
+        try Transaction.filter(Column("id") == importedTx.id.uuidString).fetchOne(db)
+    })
+    let restoredSalaryB = try #require(try await dbB.reader.read { db in
+        try Transaction.filter(Column("id") == salaryTx.id.uuidString).fetchOne(db)
+    })
+    #expect(restoredImportedB.amountMinor == 4_500)
+    #expect(restoredImportedB.note == "B待恢复")
+    #expect(restoredImportedB.importBatchID == nil)
+    #expect(restoredSalaryB.amountMinor == 105_000)
+    #expect(restoredSalaryB.note == "B薪资待恢复")
+    #expect(restoredSalaryB.salaryRecordID == nil)
 }
