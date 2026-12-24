@@ -7,6 +7,7 @@ struct JiZhangApp: App {
     @State private var startupError: String?
 
     init() {
+        WorkNotificationScheduler.shared.registerCategoriesAndDelegate()
         do {
             _environment = State(initialValue: try AppEnvironment())
         } catch {
@@ -22,8 +23,15 @@ struct JiZhangApp: App {
                     .environment(environment)
                     .preferredColorScheme(environment.appearanceMode.colorScheme)
                     .tint(environment.themeAccent.dynamicTintColor)
+                    .task(id: environment.refreshToken) {
+                        await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
+                    }
                     .onChange(of: scenePhase) { _, newPhase in
-                        if newPhase == .background, !environment.isDatabaseUnavailable {
+                        if newPhase == .active {
+                            Task {
+                                await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
+                            }
+                        } else if newPhase == .background, !environment.isDatabaseUnavailable {
                             environment.externalBackupCoordinator.performBackupIfNeeded(
                                 db: environment.databaseManager,
                                 lastMutationAtMs: environment.lastMutationAtMs

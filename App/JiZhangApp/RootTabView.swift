@@ -6,6 +6,8 @@ struct RootTabView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var quickEntryContext: QuickEntryLaunchContext?
+    @State private var stagedImportContext: StagedImportContext?
+    @State private var activeStagedImportURL: URL?
     @State private var didAutoLaunchQuickEntry = false
     @State private var showRecoveryBackupSheet = false
     @State private var recoveryErrorMessage: String?
@@ -166,13 +168,67 @@ struct RootTabView: View {
                 editingDetail: context.editingDetail
             )
         }
+        .sheet(item: $stagedImportContext, onDismiss: {
+            guard stagedImportContext == nil else { return }
+            if let url = activeStagedImportURL {
+                activeStagedImportURL = nil
+                StagedBillImportStore.removeStagedItem(at: url)
+            }
+            consumePendingStagedImport()
+        }) { context in
+            NavigationStack {
+                BillImportCenterView(initialStagedFileURL: context.url)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") {
+                                stagedImportContext = nil
+                            }
+                        }
+                    }
+            }
+        }
         .onAppear {
+            consumePendingStagedImport()
+            consumePendingOpenWorkLogDate()
             if !didAutoLaunchQuickEntry && environment.launchToQuickEntry {
                 didAutoLaunchQuickEntry = true
-                quickEntryContext = QuickEntryLaunchContext(mode: .expense)
+                if stagedImportContext == nil {
+                    quickEntryContext = QuickEntryLaunchContext(mode: .expense)
+                }
+            }
+        }
+        .onChange(of: environment.pendingStagedImportURL) { _, _ in
+            consumePendingStagedImport()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .jiZhangOpenWorkLogRequested)) { notification in
+            guard !environment.isDatabaseUnavailable else { return }
+            let workDate = WorkNotificationScheduler.consumeStoredPendingOpenWorkLogDate()
+                ?? (notification.userInfo?["work_date"] as? String)
+            if let workDate {
+                // Task 4 connects environment.pendingOpenWorkLogDate to WorkLogCheckInSheet.
+                environment.pendingOpenWorkLogDate = workDate
             }
         }
     }
+
+    private func consumePendingStagedImport() {
+        guard let url = environment.consumeStagedImportURL() else { return }
+        activeStagedImportURL = url
+        stagedImportContext = StagedImportContext(url: url)
+    }
+
+    private func consumePendingOpenWorkLogDate() {
+        guard let workDate = WorkNotificationScheduler.consumeStoredPendingOpenWorkLogDate() else {
+            return
+        }
+        // Task 4 connects environment.pendingOpenWorkLogDate to WorkLogCheckInSheet.
+        environment.pendingOpenWorkLogDate = workDate
+    }
+}
+
+private struct StagedImportContext: Identifiable {
+    let id = UUID()
+    let url: URL
 }
 
 private struct QuickEntryLaunchContext: Identifiable {
