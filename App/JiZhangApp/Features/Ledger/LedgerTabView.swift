@@ -3,6 +3,7 @@ import SwiftUI
 
 struct LedgerTabView: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
 
     let onOpenQuickEntry: (EntryMode, TransactionDetail?, UUID?) -> Void
 
@@ -71,119 +72,55 @@ struct LedgerTabView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    monthSwitcher
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+            ZStack {
+                LiquidGlassBackground()
 
-                    if let summary {
-                        MonthlySummaryCard(
-                            summary: summary,
-                            budgetPace: budgetPace,
-                            currencyCode: currencyCode
-                        )
-                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                    }
+                ScrollView {
+                    LazyVStack(spacing: 14) {
+                        LiquidGlassMonthSwitcher(year: selectedYear, month: selectedMonth) { delta in
+                            shiftMonth(by: delta)
+                        }
 
-                    if needsSalarySlip {
-                        salaryBanner
-                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
+                        if let summary {
+                            MonthlySummaryCard(
+                                summary: summary,
+                                budgetPace: budgetPace,
+                                currencyCode: currencyCode
+                            )
+                        }
 
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .cardContainerStyle(padding: 12)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
-                }
+                        if needsSalarySlip {
+                            salaryBanner
+                        }
 
-                if dayGroups.isEmpty {
-                    Section {
-                        ContentUnavailableView(
-                            "本月暂无记录",
-                            systemImage: "tray",
-                            description: Text("轻点右下角「+」开始记录第一笔收支。")
-                        )
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                    }
-                } else {
-                    ForEach(dayGroups) { group in
-                        Section {
-                            ForEach(group.items) { detail in
-                                TransactionRowView(
-                                    detail: detail,
-                                    categoriesByID: categoriesByID,
-                                    accountsByID: accountsByID
-                                )
-                                .listRowInsets(EdgeInsets())
-                                .listRowBackground(Color(.secondarySystemGroupedBackground))
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    inspectedDetail = detail
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button(role: .destructive) {
-                                        if detail.transaction.kind == .salaryCredit && detail.transaction.salaryRecordID != nil {
-                                            pendingSalaryDeleteDetail = detail
-                                        } else {
-                                            deleteTransaction(detail)
-                                        }
-                                    } label: {
-                                        Label("删除", systemImage: "trash")
-                                    }
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
+                        }
 
-                                    if detail.transaction.kind == .expense {
-                                        Button {
-                                            onOpenQuickEntry(.refund, detail, nil)
-                                        } label: {
-                                            Label("退款", systemImage: "arrow.uturn.backward")
-                                        }
-                                        .tint(.teal)
-                                    }
-                                }
+                        if dayGroups.isEmpty {
+                            ContentUnavailableView(
+                                "本月暂无记录",
+                                systemImage: "tray",
+                                description: Text("轻点右下角「+」开始记录第一笔收支。")
+                            )
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .cardContainerStyle(padding: 12, cornerRadius: 24)
+                        } else {
+                            ForEach(dayGroups) { group in
+                                dayGroupCard(group)
                             }
-                        } header: {
-                            HStack {
-                                Text(group.title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                if group.netExpenseMinor > 0 {
-                                    Text("支 \(Money.format(group.netExpenseMinor, currencyCode: currencyCode))")
-                                        .font(.caption2)
-                                        .monospacedDigit()
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                            .textCase(nil)
                         }
                     }
-                }
-
-                // Clear space so the floating '+' button never hides the last transaction row.
-                Section {
-                    Color.clear
-                        .frame(height: 76)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 92)
                 }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color(.systemGroupedBackground))
             .navigationTitle(activeLedger?.name ?? "明细")
             .sheet(item: $inspectedDetail, onDismiss: {
                 if let request = pendingQuickEntry {
@@ -232,50 +169,77 @@ struct LedgerTabView: View {
         }
     }
 
-    private var monthSwitcher: some View {
-        HStack {
-            Button {
-                shiftMonth(by: -1)
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+    private func dayGroupCard(_ group: DayGroup) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(group.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if group.netExpenseMinor > 0 {
+                    Text("支 \(Money.format(group.netExpenseMinor, currencyCode: currencyCode))")
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("上个月")
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
 
-            Spacer()
+            Divider()
+                .opacity(0.6)
 
-            Text("\(String(selectedYear))年\(selectedMonth)月")
-                .font(.headline.weight(.semibold))
-                .monospacedDigit()
+            ForEach(Array(group.items.enumerated()), id: \.element.id) { index, detail in
+                TransactionRowView(
+                    detail: detail,
+                    categoriesByID: categoriesByID,
+                    accountsByID: accountsByID
+                )
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    inspectedDetail = detail
+                }
+                .contextMenu {
+                    if detail.transaction.kind == .expense {
+                        Button {
+                            onOpenQuickEntry(.refund, detail, nil)
+                        } label: {
+                            Label("发起退款", systemImage: "arrow.uturn.backward")
+                        }
+                    }
 
-            Spacer()
+                    Button(role: .destructive) {
+                        if detail.transaction.kind == .salaryCredit && detail.transaction.salaryRecordID != nil {
+                            pendingSalaryDeleteDetail = detail
+                        } else {
+                            deleteTransaction(detail)
+                        }
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                }
 
-            Button {
-                shiftMonth(by: 1)
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+                if index < group.items.count - 1 {
+                    Divider()
+                        .padding(.leading, 66)
+                        .opacity(0.55)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("下个月")
         }
+        .cardContainerStyle(padding: 0, cornerRadius: 22)
     }
 
     private var salaryBanner: some View {
-        Button {
+        let incomeTint = environment.themeAccent.incomeColor(for: colorScheme)
+        return Button {
             onOpenQuickEntry(.salary, nil, nil)
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: "banknote.fill")
                     .font(.title3)
-                    .foregroundStyle(.green)
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill(Color.green.opacity(0.14)))
+                    .foregroundStyle(incomeTint)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(incomeTint.opacity(0.16)))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("本月工资待确认")
@@ -292,7 +256,7 @@ struct LedgerTabView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .cardContainerStyle(padding: 12)
+            .liquidGlassTintedCard(tint: incomeTint, padding: 14, cornerRadius: 22)
         }
         .buttonStyle(.plain)
     }

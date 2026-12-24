@@ -83,143 +83,162 @@ struct SplitEditorView: View {
         let currentTotals = totals
 
         NavigationStack {
-            List {
-                Section {
-                    HStack {
-                        summaryMetric(
-                            title: "总金额",
-                            value: Money.format(totalAmountMinor, currencyCode: currencyCode),
-                            color: .primary
-                        )
-                        Spacer()
-                        summaryMetric(
-                            title: "已分配",
-                            value: currentTotals.hasOverflow
-                                ? "超出范围"
-                                : Money.format(currentTotals.allocatedMinor, currencyCode: currencyCode),
-                            color: currentTotals.hasOverflow ? .red : .secondary
-                        )
-                        Spacer()
-                        if currentTotals.hasOverflow {
-                            summaryMetric(title: "待分配", value: "超出范围", color: .red)
-                        } else if currentTotals.remainingMinor >= 0 {
-                            summaryMetric(
-                                title: "待分配",
-                                value: Money.format(currentTotals.remainingMinor, currencyCode: currencyCode),
-                                color: currentTotals.remainingMinor == 0 ? .green : .orange
-                            )
-                        } else {
-                            summaryMetric(
-                                title: "超出",
-                                value: Money.format(Int64(clamping: currentTotals.remainingMinor.magnitude), currencyCode: currencyCode),
-                                color: .red
-                            )
-                        }
-                    }
-                    .padding(.vertical, 4)
+            ZStack {
+                LiquidGlassBackground()
 
-                    if !currentTotals.hasOverflow && currentTotals.reimbursableMinor > 0 {
-                        HStack {
-                            Label("拆单待报销合计", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(Money.format(currentTotals.reimbursableMinor, currencyCode: currencyCode))
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                }
-
-                Section("明细行") {
-                    ForEach($workingDrafts) { $draft in
-                        VStack(alignment: .leading, spacing: 10) {
+                ScrollView {
+                    LazyVStack(spacing: 14) {
+                        VStack(spacing: 10) {
                             HStack {
-                                Picker("分类", selection: $draft.categoryID) {
-                                    Text("选择分类").tag(UUID?.none)
-                                    ForEach(categories) { category in
-                                        Text(category.name).tag(UUID?.some(category.id))
-                                    }
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.menu)
-
+                                summaryMetric(
+                                    title: "总金额",
+                                    value: Money.format(totalAmountMinor, currencyCode: currencyCode),
+                                    color: .primary
+                                )
                                 Spacer()
+                                summaryMetric(
+                                    title: "已分配",
+                                    value: currentTotals.hasOverflow
+                                        ? "超出范围"
+                                        : Money.format(currentTotals.allocatedMinor, currencyCode: currencyCode),
+                                    color: currentTotals.hasOverflow ? .red : .secondary
+                                )
+                                Spacer()
+                                if currentTotals.hasOverflow {
+                                    summaryMetric(title: "待分配", value: "超出范围", color: .red)
+                                } else if currentTotals.remainingMinor >= 0 {
+                                    summaryMetric(
+                                        title: "待分配",
+                                        value: Money.format(currentTotals.remainingMinor, currencyCode: currencyCode),
+                                        color: currentTotals.remainingMinor == 0 ? .green : .orange
+                                    )
+                                } else {
+                                    summaryMetric(
+                                        title: "超出",
+                                        value: Money.format(Int64(clamping: currentTotals.remainingMinor.magnitude), currencyCode: currencyCode),
+                                        color: .red
+                                    )
+                                }
+                            }
 
-                                if !currentTotals.hasOverflow && currentTotals.remainingMinor > 0 {
-                                    Button("填入剩余") {
-                                        let current = parseNonNegativeMinor(draft.amountText) ?? 0
-                                        let (filled, overflow) = current.addingReportingOverflow(currentTotals.remainingMinor)
-                                        if !overflow {
-                                            draft.amountText = plainAmountString(from: filled)
+                            if !currentTotals.hasOverflow && currentTotals.reimbursableMinor > 0 {
+                                Divider().opacity(0.55)
+                                HStack {
+                                    Label("拆单待报销合计", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(Money.format(currentTotals.reimbursableMinor, currencyCode: currencyCode))
+                                        .font(.caption.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                        }
+                        .cardContainerStyle(padding: 16, cornerRadius: 22)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            GlassSectionHeader(title: "明细行", trailing: "\(workingDrafts.count) 项")
+
+                            ForEach($workingDrafts) { $draft in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack {
+                                        Picker("分类", selection: $draft.categoryID) {
+                                            Text("选择分类").tag(UUID?.none)
+                                            ForEach(categories) { category in
+                                                Text(category.name).tag(UUID?.some(category.id))
+                                            }
+                                        }
+                                        .labelsHidden()
+                                        .pickerStyle(.menu)
+
+                                        Spacer()
+
+                                        if !currentTotals.hasOverflow && currentTotals.remainingMinor > 0 {
+                                            Button("填入剩余") {
+                                                let current = parseNonNegativeMinor(draft.amountText) ?? 0
+                                                let (filled, overflow) = current.addingReportingOverflow(currentTotals.remainingMinor)
+                                                if !overflow {
+                                                    draft.amountText = plainAmountString(from: filled)
+                                                }
+                                            }
+                                            .font(.caption.weight(.medium))
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                        }
+
+                                        if workingDrafts.count > 1 {
+                                            Button(role: .destructive) {
+                                                workingDrafts.removeAll { $0.id == draft.id }
+                                            } label: {
+                                                Image(systemName: "trash")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.red)
+                                            }
+                                            .buttonStyle(.plain)
                                         }
                                     }
-                                    .font(.caption.weight(.medium))
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-                                }
 
-                                if workingDrafts.count > 1 {
-                                    Button(role: .destructive) {
-                                        workingDrafts.removeAll { $0.id == draft.id }
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.caption)
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text("金额")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                            TextField("0.00", text: $draft.amountText)
+                                                .keyboardType(.decimalPad)
+                                                .monospacedDigit()
+                                                .textFieldStyle(.roundedBorder)
+                                        }
+
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text("其中待报销/AA")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                            TextField("可选", text: $draft.reimbursableText)
+                                                .keyboardType(.decimalPad)
+                                                .monospacedDigit()
+                                                .textFieldStyle(.roundedBorder)
+                                        }
                                     }
-                                    .buttonStyle(.borderless)
-                                }
-                            }
 
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("金额")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    TextField("0.00", text: $draft.amountText)
-                                        .keyboardType(.decimalPad)
-                                        .monospacedDigit()
+                                    TextField("备注（可选）", text: $draft.note)
+                                        .font(.subheadline)
                                         .textFieldStyle(.roundedBorder)
                                 }
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("其中待报销/AA")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    TextField("可选", text: $draft.reimbursableText)
-                                        .keyboardType(.decimalPad)
-                                        .monospacedDigit()
-                                        .textFieldStyle(.roundedBorder)
-                                }
+                                .cardContainerStyle(padding: 14, cornerRadius: 20)
                             }
 
-                            TextField("备注（可选）", text: $draft.note)
-                                .font(.subheadline)
-                                .textFieldStyle(.roundedBorder)
+                            Button {
+                                workingDrafts.append(
+                                    SplitDraft(
+                                        categoryID: categories.first?.id,
+                                        amountText: !currentTotals.hasOverflow && currentTotals.remainingMinor > 0
+                                            ? plainAmountString(from: currentTotals.remainingMinor)
+                                            : ""
+                                    )
+                                )
+                            } label: {
+                                Label("添加拆单行", systemImage: "plus.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 46)
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffect(.regular.interactive(), in: .capsule)
                         }
-                        .padding(.vertical, 4)
-                    }
 
-                    Button {
-                        workingDrafts.append(
-                            SplitDraft(
-                                categoryID: categories.first?.id,
-                                amountText: !currentTotals.hasOverflow && currentTotals.remainingMinor > 0
-                                    ? plainAmountString(from: currentTotals.remainingMinor)
-                                    : ""
-                            )
-                        )
-                    } label: {
-                        Label("添加拆单行", systemImage: "plus.circle.fill")
+                        if let validationMessage {
+                            Text(validationMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
+                        }
                     }
-                }
-
-                if let validationMessage {
-                    Section {
-                        Text(validationMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 24)
                 }
             }
             .navigationTitle("拆单明细")

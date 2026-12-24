@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RootTabView: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var quickEntryContext: QuickEntryLaunchContext?
     @State private var didAutoLaunchQuickEntry = false
@@ -26,34 +27,70 @@ struct RootTabView: View {
     }
 
     private var databaseRecoveryView: some View {
-        ContentUnavailableView {
-            Label("数据库暂不可用", systemImage: "exclamationmark.triangle.fill")
-        } description: {
-            VStack(spacing: 8) {
-                Text("本地账本未能正常重新打开。您可以尝试重新打开数据库，或直接从 .jizhangbackup 备份包恢复。")
-                if let recoveryErrorMessage {
-                    Text(recoveryErrorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-            }
-        } actions: {
-            VStack(spacing: 12) {
-                Button("重试打开数据库") {
-                    do {
-                        try environment.retryOpenDatabase()
-                        recoveryErrorMessage = nil
-                    } catch {
-                        recoveryErrorMessage = friendlyAppError(error)
+        ZStack {
+            LiquidGlassBackground()
+
+            VStack(spacing: 18) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 40, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .frame(width: 72, height: 72)
+                    .background(Circle().fill(Color.orange.opacity(0.16)))
+
+                VStack(spacing: 8) {
+                    Text("数据库暂不可用")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.primary)
+
+                    Text("本地账本未能正常重新打开。您可以尝试重新打开数据库，或直接从 .jizhangbackup 备份包恢复。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+
+                    if let recoveryErrorMessage {
+                        Text(recoveryErrorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 2)
                     }
                 }
-                .buttonStyle(.borderedProminent)
 
-                Button("从备份恢复") {
-                    showRecoveryBackupSheet = true
+                VStack(spacing: 10) {
+                    Button {
+                        do {
+                            try environment.retryOpenDatabase()
+                            recoveryErrorMessage = nil
+                        } catch {
+                            recoveryErrorMessage = friendlyAppError(error)
+                        }
+                    } label: {
+                        Text("重试打开数据库")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(
+                                Capsule().fill(environment.themeAccent.accentColor(for: colorScheme))
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        showRecoveryBackupSheet = true
+                    } label: {
+                        Text("从备份恢复")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
                 }
-                .buttonStyle(.bordered)
             }
+            .cardContainerStyle(padding: 24, cornerRadius: 28)
+            .padding(.horizontal, 24)
         }
         .sheet(isPresented: $showRecoveryBackupSheet) {
             NavigationStack {
@@ -81,15 +118,24 @@ struct RootTabView: View {
                         )
                     }
 
-                    Button {
-                        quickEntryContext = QuickEntryLaunchContext(mode: .expense)
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 56, height: 56)
-                            .background(Circle().fill(Color.accentColor))
-                            .shadow(color: Color.accentColor.opacity(0.32), radius: 10, x: 0, y: 4)
+                    GlassEffectContainer {
+                        Button {
+                            quickEntryContext = QuickEntryLaunchContext(mode: .expense)
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 58, height: 58)
+                                .background(
+                                    Circle().fill(environment.themeAccent.swatchColor.opacity(0.94))
+                                )
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(
+                            .regular.tint(environment.themeAccent.swatchColor).interactive(),
+                            in: .circle
+                        )
                     }
                     .padding(.trailing, 20)
                     .padding(.bottom, 18)

@@ -4,6 +4,7 @@ import SwiftUI
 
 struct InsightsTabView: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedYear: Int
     @State private var selectedMonth: Int
@@ -48,49 +49,50 @@ struct InsightsTabView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    monthSwitcher
+            ZStack {
+                LiquidGlassBackground()
 
-                    Picker("退款归属口径", selection: $refundMode) {
-                        Text("按发生月冲减").tag(RefundAttributionMode.byOccurrenceMonth)
-                        Text("归属原消费月").tag(RefundAttributionMode.byOriginalExpenseMonth)
+                ScrollView {
+                    VStack(spacing: 14) {
+                        LiquidGlassMonthSwitcher(year: selectedYear, month: selectedMonth) { delta in
+                            shiftMonth(by: delta)
+                        }
+
+                        refundModeBar
+
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
+                        }
+
+                        if let monthlySummary {
+                            summaryCard(monthlySummary)
+                        }
+
+                        trendChartCard
+
+                        categoryBreakdownCard
+
+                        dailyHeatmapCard
+
+                        budgetPaceCard
+
+                        if let investmentPnL {
+                            investmentPnLCard(investmentPnL)
+                        }
+
+                        if activeLedger?.kind == .personal, let annualCompensation {
+                            annualCompensationCard(annualCompensation)
+                        }
                     }
-                    .pickerStyle(.segmented)
-
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .cardContainerStyle(padding: 12)
-                    }
-
-                    if let monthlySummary {
-                        summaryCard(monthlySummary)
-                    }
-
-                    trendChartCard
-
-                    categoryBreakdownCard
-
-                    dailyHeatmapCard
-
-                    budgetPaceCard
-
-                    if let investmentPnL {
-                        investmentPnLCard(investmentPnL)
-                    }
-
-                    if activeLedger?.kind == .personal, let annualCompensation {
-                        annualCompensationCard(annualCompensation)
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
             }
-            .background(Color(.systemGroupedBackground))
             .navigationTitle("洞察")
             .sheet(isPresented: $showBudgetEditor) {
                 BudgetEditorSheet(
@@ -108,42 +110,48 @@ struct InsightsTabView: View {
         }
     }
 
-    private var monthSwitcher: some View {
-        HStack {
-            Button {
-                shiftMonth(by: -1)
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+    private var refundModeBar: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let options: [(RefundAttributionMode, String)] = [
+            (.byOccurrenceMonth, "按发生月冲减"),
+            (.byOriginalExpenseMonth, "归属原消费月")
+        ]
+
+        return GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                ForEach(options, id: \.0) { mode, label in
+                    let isSelected = refundMode == mode
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            refundMode = mode
+                        }
+                    } label: {
+                        Text(label)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .white : .primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(
+                                Capsule()
+                                    .fill(isSelected ? accent.opacity(0.92) : .clear)
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(
+                        isSelected ? .regular.tint(accent).interactive() : .regular.interactive(),
+                        in: .capsule
+                    )
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("上个月")
-
-            Spacer()
-
-            Text("\(String(selectedYear))年\(selectedMonth)月")
-                .font(.headline.weight(.semibold))
-                .monospacedDigit()
-
-            Spacer()
-
-            Button {
-                shiftMonth(by: 1)
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("下个月")
         }
     }
 
     private func summaryCard(_ summary: MonthlySummary) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let expenseColor = environment.themeAccent.expenseColor(for: colorScheme)
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("月度收支概览")
                     .font(.subheadline.weight(.semibold))
@@ -153,17 +161,17 @@ struct InsightsTabView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06)))
             }
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                 summaryMetric(title: "净支出", value: summary.netExpenseMinor, tint: .primary)
-                summaryMetric(title: "可支配收入", value: summary.disposableIncomeMinor, tint: .green)
-                summaryMetric(title: "总薪酬（含公积金）", value: summary.totalCompensationIncomeMinor, tint: .indigo)
-                summaryMetric(title: "净结余", value: summary.netCashFlowMinor, tint: summary.netCashFlowMinor >= 0 ? .teal : .red, showSign: true)
+                summaryMetric(title: "可支配收入", value: summary.disposableIncomeMinor, tint: incomeColor)
+                summaryMetric(title: "总薪酬（含公积金）", value: summary.totalCompensationIncomeMinor, tint: accent)
+                summaryMetric(title: "净结余", value: summary.netCashFlowMinor, tint: summary.netCashFlowMinor >= 0 ? incomeColor : expenseColor, showSign: true)
             }
         }
-        .cardContainerStyle(padding: 16)
+        .cardContainerStyle(padding: 16, cornerRadius: 22)
     }
 
     private func summaryMetric(title: String, value: Int64, tint: Color, showSign: Bool = false) -> some View {
@@ -179,10 +187,10 @@ struct InsightsTabView: View {
                 .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
+        .padding(11)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(0.035))
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045))
         )
     }
 
@@ -231,8 +239,8 @@ struct InsightsTabView: View {
                     .cornerRadius(3)
                 }
                 .chartForegroundStyleScale([
-                    "净支出": Color.orange,
-                    "可支配收入": Color.green
+                    "净支出": environment.themeAccent.expenseColor(for: colorScheme),
+                    "可支配收入": environment.themeAccent.incomeColor(for: colorScheme)
                 ])
                 .chartXAxis {
                     AxisMarks(values: .automatic) { value in

@@ -2,6 +2,9 @@ import LedgerCore
 import SwiftUI
 
 struct TransactionRowView: View {
+    @Environment(AppEnvironment.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
+
     let detail: TransactionDetail
     let categoriesByID: [UUID: LedgerCore.Category]
     let accountsByID: [UUID: Account]
@@ -177,12 +180,14 @@ struct TransactionRowView: View {
     }
 
     private var amountColor: Color {
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let expenseColor = environment.themeAccent.expenseColor(for: colorScheme)
         switch tx.kind {
-        case .expense: .primary
-        case .income, .refund, .reimbursementSettlement, .salaryCredit: .green
-        case .transfer: .secondary
+        case .expense: return .primary
+        case .income, .refund, .reimbursementSettlement, .salaryCredit: return incomeColor
+        case .transfer: return .secondary
         case .balanceAdjustment:
-            (tx.signedDeltaMinor ?? 0) >= 0 ? .green : .red
+            return (tx.signedDeltaMinor ?? 0) >= 0 ? incomeColor : expenseColor
         }
     }
 

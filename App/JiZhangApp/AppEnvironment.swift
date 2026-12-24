@@ -10,6 +10,8 @@ final class AppEnvironment {
         static let activeLedgerID = "jizhang.app.activeLedgerID"
         static let launchToQuickEntry = "jizhang.app.launchToQuickEntry"
         static let lastMutationAtMs = "jizhang.app.lastMutationAtMs"
+        static let themeAccent = "jizhang.app.themeAccent"
+        static let appearanceMode = "jizhang.app.appearanceMode"
     }
 
     private let userDefaults: UserDefaults
@@ -27,6 +29,16 @@ final class AppEnvironment {
     var launchToQuickEntry: Bool {
         didSet {
             userDefaults.set(launchToQuickEntry, forKey: Keys.launchToQuickEntry)
+        }
+    }
+    var themeAccent: AppThemeAccent {
+        didSet {
+            userDefaults.set(themeAccent.rawValue, forKey: Keys.themeAccent)
+        }
+    }
+    var appearanceMode: AppAppearanceMode {
+        didSet {
+            userDefaults.set(appearanceMode.rawValue, forKey: Keys.appearanceMode)
         }
     }
     private(set) var lastMutationAtMs: Int64 {
@@ -69,6 +81,10 @@ final class AppEnvironment {
             ?? (userDefaults.object(forKey: Keys.lastMutationAtMs) as? NSNumber)?.int64Value
             ?? 0
         self.launchToQuickEntry = userDefaults.bool(forKey: Keys.launchToQuickEntry)
+        self.themeAccent = userDefaults.string(forKey: Keys.themeAccent)
+            .flatMap(AppThemeAccent.init(rawValue:)) ?? .glacier
+        self.appearanceMode = userDefaults.string(forKey: Keys.appearanceMode)
+            .flatMap(AppAppearanceMode.init(rawValue:)) ?? .system
         self.lastMutationAtMs = storedMutationAtMs
         self.externalBackupCoordinator = ExternalBackupCoordinator(
             userDefaults: userDefaults,

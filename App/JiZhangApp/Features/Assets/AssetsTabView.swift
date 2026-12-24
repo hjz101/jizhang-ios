@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AssetsTabView: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
 
     let onOpenQuickEntry: (EntryMode) -> Void
 
@@ -52,68 +53,46 @@ struct AssetsTabView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    if let netWorthSummary {
-                        netWorthHeroCard(netWorthSummary)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+            ZStack {
+                LiquidGlassBackground()
 
-                        pendingReceivablesCard(netWorthSummary.pendingReceivableMinor)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 6, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
+                ScrollView {
+                    LazyVStack(spacing: 14) {
+                        if let netWorthSummary {
+                            netWorthHeroCard(netWorthSummary)
+                            pendingReceivablesCard(netWorthSummary.pendingReceivableMinor)
+                        }
 
-                    quickActionsRow
-                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        quickActionsRow
 
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .cardContainerStyle(padding: 12)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
-                }
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
+                        }
 
-                if accountGroups.isEmpty {
-                    Section {
-                        ContentUnavailableView(
-                            "暂无账户",
-                            systemImage: "creditcard",
-                            description: Text("轻点右上角「+」或「新建账户」添加银行卡、信用卡、现金或投资账户。")
-                        )
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                    }
-                } else {
-                    ForEach(accountGroups) { group in
-                        Section(group.title) {
-                            ForEach(group.items) { snapshot in
-                                Button {
-                                    calibratedSnapshot = snapshot
-                                } label: {
-                                    accountRow(snapshot)
-                                }
-                                .buttonStyle(.plain)
-                                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-                                .listRowBackground(Color(.secondarySystemGroupedBackground))
+                        if accountGroups.isEmpty {
+                            ContentUnavailableView(
+                                "暂无账户",
+                                systemImage: "creditcard",
+                                description: Text("轻点右上角「+」或「新建账户」添加银行卡、信用卡、现金或投资账户。")
+                            )
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .cardContainerStyle(padding: 12, cornerRadius: 24)
+                        } else {
+                            ForEach(accountGroups) { group in
+                                accountGroupView(group)
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 28)
                 }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color(.systemGroupedBackground))
             .navigationTitle("资产")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -168,31 +147,72 @@ struct AssetsTabView: View {
         }
     }
 
+    private func accountGroupView(_ group: AccountGroup) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: group.title, trailing: "\(group.items.count) 个")
+
+            if group.id == "credit" {
+                VStack(spacing: 12) {
+                    ForEach(Array(group.items.enumerated()), id: \.element.id) { index, snapshot in
+                        Button {
+                            calibratedSnapshot = snapshot
+                        } label: {
+                            creditCardHeroTile(snapshot, variant: index)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(group.items.enumerated()), id: \.element.id) { index, snapshot in
+                        Button {
+                            calibratedSnapshot = snapshot
+                        } label: {
+                            accountRow(snapshot)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.plain)
+
+                        if index < group.items.count - 1 {
+                            Divider()
+                                .padding(.leading, 62)
+                                .opacity(0.55)
+                        }
+                    }
+                }
+                .cardContainerStyle(padding: 0, cornerRadius: 22)
+            }
+        }
+    }
+
     private func netWorthHeroCard(_ summary: NetWorthSummary) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("净资产")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.80))
                 Text(Money.format(summary.netWorthMinor, currencyCode: currencyCode))
                     .font(.system(.largeTitle, design: .rounded).weight(.bold))
                     .monospacedDigit()
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
             }
 
-            Divider()
+            Rectangle()
+                .fill(Color.white.opacity(0.22))
+                .frame(height: 0.75)
 
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("总资产")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.74))
                     Text(Money.format(summary.totalAssetsMinor, currencyCode: currencyCode))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(.green)
+                        .foregroundStyle(.white)
                 }
 
                 Spacer()
@@ -200,27 +220,28 @@ struct AssetsTabView: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("总负债")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.74))
                     Text(Money.format(summary.totalLiabilitiesMinor, currencyCode: currencyCode))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(summary.totalLiabilitiesMinor > 0 ? .red : .secondary)
+                        .foregroundStyle(summary.totalLiabilitiesMinor > 0 ? Color(hex: 0xFFB4B4) : Color.white.opacity(0.90))
                 }
             }
         }
-        .cardContainerStyle(padding: 16)
+        .liquidGlassHeroCard(padding: 18, cornerRadius: 26)
     }
 
     private func pendingReceivablesCard(_ amountMinor: Int64) -> some View {
-        Button {
+        let tint: Color = amountMinor > 0 ? .orange : .secondary
+        return Button {
             showReimbursements = true
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "arrow.trianglehead.2.clockwise.rotate.90")
                     .font(.title3)
-                    .foregroundStyle(amountMinor > 0 ? .orange : .secondary)
+                    .foregroundStyle(tint)
                     .frame(width: 38, height: 38)
-                    .background(Circle().fill((amountMinor > 0 ? Color.orange : Color.secondary).opacity(0.14)))
+                    .background(Circle().fill(tint.opacity(0.16)))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("待报销 / 应收")
@@ -246,30 +267,34 @@ struct AssetsTabView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .cardContainerStyle(padding: 14)
+            .liquidGlassTintedCard(tint: tint, padding: 14, cornerRadius: 22)
         }
         .buttonStyle(.plain)
     }
 
     private var quickActionsRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                quickActionButton("新建账户", systemImage: "plus.circle.fill", tint: .blue) {
-                    showAccountForm = true
-                }
-                quickActionButton("转账/还款", systemImage: "arrow.left.arrow.right.circle.fill", tint: .teal) {
-                    onOpenQuickEntry(.transfer)
-                }
-                if activeLedger?.kind == .personal {
-                    quickActionButton("工资条", systemImage: "banknote.fill", tint: .green) {
-                        showSalarySlip = true
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let income = environment.themeAccent.incomeColor(for: colorScheme)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    quickActionButton("新建账户", systemImage: "plus.circle.fill", tint: accent) {
+                        showAccountForm = true
                     }
-                    quickActionButton("薪资设置", systemImage: "slider.horizontal.3", tint: .indigo) {
-                        showSalaryProfile = true
+                    quickActionButton("转账/还款", systemImage: "arrow.left.arrow.right.circle.fill", tint: .teal) {
+                        onOpenQuickEntry(.transfer)
+                    }
+                    if activeLedger?.kind == .personal {
+                        quickActionButton("工资条", systemImage: "banknote.fill", tint: income) {
+                            showSalarySlip = true
+                        }
+                        quickActionButton("薪资设置", systemImage: "slider.horizontal.3", tint: .indigo) {
+                            showSalaryProfile = true
+                        }
                     }
                 }
+                .padding(.vertical, 4)
             }
-            .padding(.vertical, 2)
         }
     }
 
@@ -283,14 +308,67 @@ struct AssetsTabView: View {
             Label(title, systemImage: systemImage)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(tint)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    Capsule()
-                        .fill(tint.opacity(0.12))
-                )
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .glassEffect(.regular.tint(tint.opacity(colorScheme == .dark ? 0.20 : 0.12)).interactive(), in: .capsule)
+    }
+
+    private func creditCardHeroTile(_ snapshot: AccountBalanceSnapshot, variant: Int) -> some View {
+        let account = snapshot.account
+        let accent = environment.themeAccent
+        let gradient = accent.creditCardGradient(for: colorScheme, variant: variant)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: account.icon.isEmpty ? account.type.defaultIcon : account.icon)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.90))
+                        Text(account.name)
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        if !account.includeInNetWorth {
+                            Text("不计入净资产")
+                                .font(.caption2)
+                                .foregroundStyle(Color.white.opacity(0.85))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.white.opacity(0.18)))
+                        }
+                    }
+                    Text("信用卡 · 轻点校准")
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.72))
+                }
+
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(Money.format(snapshot.balanceMinor, currencyCode: account.currencyCode))
+                        .font(.title3.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                    Text(account.currencyCode)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.68))
+                }
+            }
+
+            if let cycle = creditCardSummaries[account.id] {
+                creditCardBadges(cycle, account: account)
+            }
+        }
+        .liquidGlassCreditCard(
+            gradient: gradient,
+            tint: accent.accentColor(for: colorScheme).opacity(0.22),
+            padding: 16,
+            cornerRadius: 22
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private func accountRow(_ snapshot: AccountBalanceSnapshot) -> some View {
@@ -303,7 +381,7 @@ struct AssetsTabView: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(iconColor)
                     .frame(width: 36, height: 36)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(iconColor.opacity(0.14)))
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(iconColor.opacity(0.15)))
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -330,72 +408,80 @@ struct AssetsTabView: View {
                     Text(Money.format(snapshot.balanceMinor, currencyCode: account.currencyCode))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(snapshot.balanceMinor < 0 ? .red : .primary)
+                        .foregroundStyle(snapshot.balanceMinor < 0 ? environment.themeAccent.expenseColor(for: colorScheme) : .primary)
                     Text(account.type == .investmentManual ? "轻点更新估值" : "轻点校准")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
-            }
-
-            if account.type == .creditCard, let cycle = creditCardSummaries[account.id] {
-                creditCardBadges(cycle, account: account)
             }
         }
         .contentShape(Rectangle())
     }
 
     private func creditCardBadges(_ cycle: CreditCardCycleSummary, account: Account) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 cycleBadge(
                     title: "本期已出账单",
                     value: Money.format(cycle.statementBalanceMinor, currencyCode: account.currencyCode),
-                    tint: cycle.statementBalanceMinor > 0 ? .red : .green
+                    tint: cycle.statementBalanceMinor > 0 ? Color(hex: 0xFFB4B4) : Color(hex: 0xA7F3D0)
                 )
                 cycleBadge(
                     title: "未出账单",
                     value: Money.format(cycle.unbilledBalanceMinor, currencyCode: account.currencyCode),
-                    tint: .orange
+                    tint: .white
                 )
             }
 
             HStack(spacing: 8) {
                 Label("今日消费免息 \(cycle.interestFreeDaysIfSpentToday) 天", systemImage: "sparkles")
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(.teal)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.teal.opacity(0.12)))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.white.opacity(0.18)))
 
                 Label(
                     cycle.daysUntilDue == 0 ? "今日还款" : "距还款日 \(cycle.daysUntilDue) 天",
                     systemImage: "calendar.badge.clock"
                 )
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(cycle.daysUntilDue <= 3 ? .red : .secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .foregroundStyle(cycle.daysUntilDue <= 3 ? Color(hex: 0xFECACA) : Color.white.opacity(0.90))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
                 .background(
-                    Capsule().fill((cycle.daysUntilDue <= 3 ? Color.red : Color.primary).opacity(0.08))
+                    Capsule().fill(cycle.daysUntilDue <= 3 ? Color.red.opacity(0.32) : Color.white.opacity(0.14))
                 )
             }
 
             if let limit = account.creditLimitMinor, limit > 0, let ratio = cycle.utilizationRatio {
                 let pct = roundedPercent(ratio)
-                VStack(alignment: .leading, spacing: 3) {
-                    ProgressView(value: min(max(NSDecimalNumber(decimal: ratio).doubleValue, 0), 1))
-                        .tint(pct >= 80 ? .red : (pct >= 50 ? .orange : .blue))
+                let fraction = min(max(NSDecimalNumber(decimal: ratio).doubleValue, 0), 1)
+                VStack(alignment: .leading, spacing: 4) {
+                    GeometryReader { geometry in
+                        let width = geometry.size.width
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.white.opacity(0.20))
+                                .frame(height: 6)
+                            Capsule()
+                                .fill(pct >= 80 ? Color(hex: 0xFF6B6B) : (pct >= 50 ? Color(hex: 0xFCD34D) : Color(hex: 0x93C5FD)))
+                                .frame(width: max(width * fraction, fraction > 0 ? 6 : 0), height: 6)
+                        }
+                    }
+                    .frame(height: 6)
+
                     Text("额度使用 \(pct)%（总额度 \(Money.format(limit, currencyCode: account.currencyCode))）")
                         .font(.caption2)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.76))
                 }
             }
         }
-        .padding(10)
+        .padding(12)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(0.035))
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.black.opacity(0.16))
         )
     }
 
@@ -403,7 +489,7 @@ struct AssetsTabView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.white.opacity(0.72))
             Text(value)
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()

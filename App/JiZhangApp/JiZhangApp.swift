@@ -20,6 +20,8 @@ struct JiZhangApp: App {
             if let environment {
                 RootTabView()
                     .environment(environment)
+                    .preferredColorScheme(environment.appearanceMode.colorScheme)
+                    .tint(environment.themeAccent.swatchColor)
                     .onChange(of: scenePhase) { _, newPhase in
                         if newPhase == .background, !environment.isDatabaseUnavailable {
                             environment.externalBackupCoordinator.performBackupIfNeeded(

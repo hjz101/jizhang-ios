@@ -25,6 +25,7 @@ enum EntryMode: String, CaseIterable, Identifiable {
 
 struct QuickEntrySheet: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     let initialMode: EntryMode
@@ -142,84 +143,77 @@ struct QuickEntrySheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                modePicker
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
+            ZStack {
+                LiquidGlassBackground()
 
-                ScrollView {
-                    VStack(spacing: 12) {
-                        if let statusBanner {
-                            Label(statusBanner, systemImage: "checkmark.circle.fill")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.green)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.green.opacity(0.12))
-                                )
-                        }
+                VStack(spacing: 0) {
+                    modePicker
+                        .padding(.horizontal, 14)
+                        .padding(.top, 8)
+                        .padding(.bottom, 10)
 
-                        if regularAccounts.isEmpty {
-                            quickCreateAccountCard
-                        }
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            if let statusBanner {
+                                let income = environment.themeAccent.incomeColor(for: colorScheme)
+                                Label(statusBanner, systemImage: "checkmark.circle.fill")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(income)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .liquidGlassTintedCard(tint: income, padding: 12, cornerRadius: 16)
+                            }
 
-                        switch mode {
-                        case .expense:
-                            expenseForm
-                        case .income:
-                            incomeForm
-                        case .transfer:
-                            transferForm
-                        case .refund:
-                            refundForm
-                        case .reimbursement:
-                            reimbursementForm
-                        case .salary:
-                            salaryForm
-                        }
+                            if regularAccounts.isEmpty {
+                                quickCreateAccountCard
+                            }
 
-                        if let errorMessage {
-                            Text(errorMessage)
-                                .font(.footnote)
-                                .foregroundStyle(.red)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.red.opacity(0.1))
-                                )
+                            switch mode {
+                            case .expense:
+                                expenseForm
+                            case .income:
+                                incomeForm
+                            case .transfer:
+                                transferForm
+                            case .refund:
+                                refundForm
+                            case .reimbursement:
+                                reimbursementForm
+                            case .salary:
+                                salaryForm
+                            }
+
+                            if let errorMessage {
+                                Text(errorMessage)
+                                    .font(.footnote)
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 16)
+                            }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 16)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                }
 
-                if usesKeypad {
-                    if focusedField == nil {
-                        CalculatorKeypadView(
-                            expression: $expression,
-                            currencyCode: currencyCode,
-                            requirePositive: true,
-                            primaryActionTitle: mode == .refund ? "确认退款" : "完成",
-                            showSaveAnother: mode == .expense || mode == .income || mode == .transfer,
-                            isActionEnabled: !isSaving && !regularAccounts.isEmpty,
-                            onSaveAnother: { submit(dismissAfter: false) },
-                            onPrimaryAction: { submit(dismissAfter: true) }
-                        )
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 8)
-                        .background(Color(.systemGroupedBackground))
+                    if usesKeypad {
+                        if focusedField == nil {
+                            CalculatorKeypadView(
+                                expression: $expression,
+                                currencyCode: currencyCode,
+                                requirePositive: true,
+                                primaryActionTitle: mode == .refund ? "确认退款" : "完成",
+                                showSaveAnother: mode == .expense || mode == .income || mode == .transfer,
+                                isActionEnabled: !isSaving && !regularAccounts.isEmpty,
+                                onSaveAnother: { submit(dismissAfter: false) },
+                                onPrimaryAction: { submit(dismissAfter: true) }
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 8)
+                        }
+                    } else {
+                        nonKeypadActionBar
                     }
-                } else {
-                    nonKeypadActionBar
                 }
             }
-            .background(Color(.systemGroupedBackground))
             .navigationTitle("记一笔")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -304,12 +298,37 @@ struct QuickEntrySheet: View {
     }
 
     private var modePicker: some View {
-        Picker("记账模式", selection: $mode) {
-            ForEach(EntryMode.allCases) { item in
-                Text(item.title).tag(item)
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach(EntryMode.allCases) { item in
+                    let isSelected = mode == item
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            mode = item
+                        }
+                    } label: {
+                        Text(item.title)
+                            .font(.footnote.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .white : .primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 34)
+                            .background(
+                                Capsule()
+                                    .fill(isSelected ? accent.opacity(0.92) : .clear)
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(
+                        isSelected ? .regular.tint(accent).interactive() : .regular.interactive(),
+                        in: .capsule
+                    )
+                }
             }
         }
-        .pickerStyle(.segmented)
     }
 
     private var quickCreateAccountCard: some View {
@@ -776,21 +795,32 @@ struct QuickEntrySheet: View {
     }
 
     private var nonKeypadActionBar: some View {
-        VStack(spacing: 8) {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let isEnabled = !isSaving && canSubmitNonKeypad
+        return GlassEffectContainer {
             Button {
                 submit(dismissAfter: true)
             } label: {
                 Text(mode == .reimbursement ? "确认核销" : "确认发薪入账")
-                    .font(.headline)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(isEnabled ? Color.white : Color.secondary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 50)
+                    .background(
+                        Capsule()
+                            .fill(isEnabled ? accent.opacity(0.92) : Color.primary.opacity(0.08))
+                    )
+                    .contentShape(Capsule())
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(isSaving || !canSubmitNonKeypad)
+            .buttonStyle(.plain)
+            .glassEffect(
+                isEnabled ? .regular.tint(accent).interactive() : .regular,
+                in: .capsule
+            )
+            .disabled(!isEnabled)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(Color(.systemGroupedBackground))
     }
 
     private var canSubmitNonKeypad: Bool {
@@ -1530,39 +1560,5 @@ extension String {
     var nonEmpty: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
-    }
-}
-
-enum LedgerTheme {
-    static func color(for token: String?) -> Color {
-        switch token {
-        case "orange": .orange
-        case "blue": .blue
-        case "pink": .pink
-        case "teal": .teal
-        case "indigo": .indigo
-        case "red": .red
-        case "purple": .purple
-        case "rose": Color(red: 0.90, green: 0.34, blue: 0.45)
-        case "green": .green
-        case "yellow": .yellow
-        case "gray", "slate": .secondary
-        default: .accentColor
-        }
-    }
-}
-
-extension View {
-    func cardContainerStyle(padding: CGFloat = 14) -> some View {
-        self
-            .padding(padding)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.05), lineWidth: 1)
-            )
     }
 }

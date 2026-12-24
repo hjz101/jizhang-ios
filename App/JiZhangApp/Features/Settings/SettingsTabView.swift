@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsTabView: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var activeLedger: Ledger?
     @State private var showLedgerSwitcher = false
@@ -33,103 +34,30 @@ struct SettingsTabView: View {
         @Bindable var env = environment
 
         NavigationStack {
-            List {
-                Section("当前账本") {
-                    Button {
-                        showLedgerSwitcher = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: activeLedger?.icon ?? "book.closed.fill")
-                                .font(.title3)
-                                .foregroundStyle(activeLedger?.kind == .sharedReserved ? .pink : .blue)
-                                .frame(width: 36, height: 36)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill((activeLedger?.kind == .sharedReserved ? Color.pink : Color.blue).opacity(0.14))
-                                )
+            ZStack {
+                LiquidGlassBackground()
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(activeLedger?.name ?? "个人账本")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text(
-                                    activeLedger?.kind == .sharedReserved
-                                        ? "情侣共享同步接口已就绪（本地占位）"
-                                        : "个人账本 · \(activeLedger?.currencyCode ?? "CNY")"
-                                )
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            }
+                ScrollView {
+                    LazyVStack(spacing: 14) {
+                        ledgerCard
 
-                            Spacer()
+                        appearanceAndThemeCard
 
-                            Text("切换")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(Color.accentColor)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
+                        preferencesCard($env)
+
+                        if activeLedger?.kind == .personal {
+                            salaryCard
                         }
-                    }
-                    .buttonStyle(.plain)
-                }
 
-                Section("偏好设置") {
-                    Toggle(isOn: $env.launchToQuickEntry) {
-                        Label("启动时直达记账键盘", systemImage: "keyboard.fill")
-                    }
-                }
+                        dataSecurityCard
 
-                if activeLedger?.kind == .personal {
-                    Section("薪资管理（私密本地）") {
-                        Button {
-                            showSalaryProfile = true
-                        } label: {
-                            Label("薪资模板配置", systemImage: "slider.horizontal.3")
-                        }
-                        .foregroundStyle(.primary)
-
-                        Button {
-                            showSalarySlip = true
-                        } label: {
-                            Label("工资条记录与核对", systemImage: "banknote.fill")
-                        }
-                        .foregroundStyle(.primary)
+                        aboutCard
                     }
-                }
-
-                Section("数据安全") {
-                    NavigationLink {
-                        BackupCenterView()
-                    } label: {
-                        HStack {
-                            Label("备份与导出中心", systemImage: "externaldrive.fill.badge.checkmark")
-                            Spacer()
-                            Text(backupStatusText)
-                                .font(.caption)
-                                .foregroundStyle(
-                                    environment.externalBackupCoordinator.isBookmarkStale
-                                        ? .red
-                                        : (environment.externalBackupCoordinator.needsResignBackupReminder ? .orange : .secondary)
-                                )
-                        }
-                    }
-                }
-
-                Section("关于") {
-                    LabeledContent("版本") {
-                        Text(appVersionText)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    LabeledContent("数据模式") {
-                        Text("本地离线优先 · 零网络依赖")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 28)
                 }
             }
-            .listStyle(.insetGrouped)
             .navigationTitle("我的")
             .sheet(isPresented: $showLedgerSwitcher) {
                 LedgerSwitcherSheet()
@@ -151,6 +79,281 @@ struct SettingsTabView: View {
                 loadActiveLedger()
             }
         }
+    }
+
+    private var ledgerCard: some View {
+        let tint: Color = activeLedger?.kind == .sharedReserved
+            ? .pink
+            : environment.themeAccent.accentColor(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "当前账本")
+
+            Button {
+                showLedgerSwitcher = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: activeLedger?.icon ?? "book.closed.fill")
+                        .font(.title3)
+                        .foregroundStyle(tint)
+                        .frame(width: 40, height: 40)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(tint.opacity(0.16))
+                        )
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(activeLedger?.name ?? "个人账本")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(
+                            activeLedger?.kind == .sharedReserved
+                                ? "情侣共享同步接口已就绪（本地占位）"
+                                : "个人账本 · \(activeLedger?.currencyCode ?? "CNY")"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Text("切换")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(environment.themeAccent.accentColor(for: colorScheme))
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .cardContainerStyle(padding: 14, cornerRadius: 22)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var appearanceAndThemeCard: some View {
+        let currentAccent = environment.themeAccent
+        let activeColor = currentAccent.accentColor(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "外观与主题")
+
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("外观模式")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    GlassEffectContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            ForEach(AppAppearanceMode.allCases) { mode in
+                                let isSelected = environment.appearanceMode == mode
+                                Button {
+                                    withAnimation(.snappy(duration: 0.22)) {
+                                        environment.appearanceMode = mode
+                                    }
+                                } label: {
+                                    Text(mode.displayName)
+                                        .font(.caption.weight(isSelected ? .semibold : .medium))
+                                        .foregroundStyle(isSelected ? .white : .primary)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 34)
+                                        .background(
+                                            Capsule()
+                                                .fill(isSelected ? activeColor.opacity(0.92) : .clear)
+                                        )
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .glassEffect(
+                                    isSelected ? .regular.tint(activeColor).interactive() : .regular.interactive(),
+                                    in: .capsule
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+                    .opacity(0.55)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("主题配色")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        ForEach(AppThemeAccent.allCases) { accent in
+                            let isSelected = currentAccent == accent
+                            let accentColor = accent.accentColor(for: colorScheme)
+
+                            Button {
+                                withAnimation(.snappy(duration: 0.24)) {
+                                    environment.themeAccent = accent
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [accent.swatchColor, accentColor],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
+                                        )
+                                        .frame(width: 24, height: 24)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(Color.white.opacity(0.55), lineWidth: 1)
+                                        )
+
+                                    Text(accent.displayName)
+                                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+
+                                    Spacer(minLength: 0)
+
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.subheadline)
+                                            .foregroundStyle(accentColor)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(
+                                            isSelected
+                                                ? accentColor.opacity(colorScheme == .dark ? 0.20 : 0.12)
+                                                : Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035)
+                                        )
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(isSelected ? accentColor.opacity(0.65) : Color.primary.opacity(0.06), lineWidth: isSelected ? 1.2 : 0.75)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .cardContainerStyle(padding: 16, cornerRadius: 22)
+        }
+    }
+
+    private func preferencesCard(_ env: Bindable<AppEnvironment>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "偏好设置")
+
+            Toggle(isOn: env.launchToQuickEntry) {
+                Label("启动时直达记账键盘", systemImage: "keyboard.fill")
+                    .font(.subheadline)
+            }
+            .tint(environment.themeAccent.accentColor(for: colorScheme))
+            .cardContainerStyle(padding: 14, cornerRadius: 22)
+        }
+    }
+
+    private var salaryCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "薪资管理（私密本地）")
+
+            VStack(spacing: 0) {
+                settingsButtonRow(title: "薪资模板配置", systemImage: "slider.horizontal.3") {
+                    showSalaryProfile = true
+                }
+                Divider().padding(.leading, 46).opacity(0.55)
+                settingsButtonRow(title: "工资条记录与核对", systemImage: "banknote.fill") {
+                    showSalarySlip = true
+                }
+            }
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private var dataSecurityCard: some View {
+        let coordinator = environment.externalBackupCoordinator
+        let statusColor: Color = coordinator.isBookmarkStale
+            ? .red
+            : (coordinator.needsResignBackupReminder ? .orange : .secondary)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "数据安全")
+
+            NavigationLink {
+                BackupCenterView()
+            } label: {
+                HStack(spacing: 10) {
+                    Label("备份与导出中心", systemImage: "externaldrive.fill.badge.checkmark")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text(backupStatusText)
+                        .font(.caption)
+                        .foregroundStyle(statusColor)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .cardContainerStyle(padding: 14, cornerRadius: 22)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var aboutCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "关于")
+
+            VStack(spacing: 0) {
+                HStack {
+                    Text("版本")
+                        .font(.subheadline)
+                    Spacer()
+                    Text(appVersionText)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 46)
+
+                Divider().padding(.leading, 14).opacity(0.55)
+
+                HStack {
+                    Text("数据模式")
+                        .font(.subheadline)
+                    Spacer()
+                    Text("本地离线优先 · 零网络依赖")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 46)
+            }
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private func settingsButtonRow(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Label(title, systemImage: systemImage)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func loadActiveLedger() {

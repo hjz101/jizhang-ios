@@ -3,6 +3,7 @@ import SwiftUI
 
 struct TransactionDetailSheet: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     let detail: TransactionDetail
@@ -20,155 +21,40 @@ struct TransactionDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    VStack(spacing: 8) {
-                        Text(headerTitle)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.secondary)
+            ZStack {
+                LiquidGlassBackground()
 
-                        Text(heroAmountText)
-                            .font(.system(.largeTitle, design: .rounded).weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(tx.kind == .expense ? Color.primary : Color.green)
+                ScrollView {
+                    VStack(spacing: 14) {
+                        heroCard
 
-                        if detail.totalRefundedMinor > 0 {
-                            Text("已退 \(Money.format(detail.totalRefundedMinor, currencyCode: tx.currencyCode)) · 净付 \(Money.format(detail.netPaidMinor, currencyCode: tx.currencyCode))")
-                                .font(.caption.weight(.medium))
-                                .monospacedDigit()
-                                .foregroundStyle(.teal)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                }
+                        infoCard
 
-                Section("基本信息") {
-                    infoRow("类型", value: kindLabel)
-                    infoRow("账户", value: accountsByID[tx.accountID]?.name ?? "账户")
-                    if let counterpartyID = tx.counterpartyAccountID {
-                        infoRow("对方账户", value: accountsByID[counterpartyID]?.name ?? "账户")
-                    }
-                    if tx.feeMinor > 0 {
-                        infoRow("手续费", value: Money.format(tx.feeMinor, currencyCode: tx.currencyCode))
-                    }
-                    infoRow("时间", value: Self.formatFullDate(tx.occurredAt))
-                    if let merchant = tx.merchant?.nonEmpty {
-                        infoRow("商户", value: merchant)
-                    }
-                    if let note = tx.note?.nonEmpty {
-                        infoRow("备注", value: note)
-                    }
-                }
-
-                if !detail.splits.isEmpty {
-                    Section("拆单明细（\(detail.splits.count) 项）") {
-                        ForEach(detail.splits) { split in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(categoriesByID[split.categoryID]?.name ?? "分类")
-                                        .font(.subheadline.weight(.medium))
-                                    if let note = split.note?.nonEmpty {
-                                        Text(note)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    if split.reimbursableMinor > 0 {
-                                        Text("待报销 \(Money.format(split.reimbursableMinor, currencyCode: tx.currencyCode))")
-                                            .font(.caption2)
-                                            .foregroundStyle(.orange)
-                                    }
-                                }
-                                Spacer()
-                                Text(Money.format(split.amountMinor, currencyCode: tx.currencyCode))
-                                    .font(.subheadline.weight(.semibold))
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                }
-
-                if tx.kind == .expense && tx.reimbursableMinor > 0 {
-                    Section("报销状态") {
-                        infoRow("状态", value: reimbursementStatusLabel)
-                        infoRow("应报销总额", value: Money.format(tx.reimbursableMinor, currencyCode: tx.currencyCode))
-                        infoRow("已核销", value: Money.format(tx.reimbursedMinor, currencyCode: tx.currencyCode))
-                        if detail.totalRefundReimbursableOffsetMinor > 0 {
-                            infoRow("退款抵扣", value: Money.format(detail.totalRefundReimbursableOffsetMinor, currencyCode: tx.currencyCode))
-                        }
-                        if tx.writtenOffMinor > 0 {
-                            infoRow("已转个人支出", value: Money.format(tx.writtenOffMinor, currencyCode: tx.currencyCode))
-                        }
-                        infoRow("剩余待报销", value: Money.format(detail.pendingReimbursableMinor, currencyCode: tx.currencyCode))
-                    }
-                }
-
-                if !detail.refunds.isEmpty {
-                    Section("关联退款（\(detail.refunds.count) 笔）") {
-                        ForEach(detail.refunds) { refund in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(Self.formatFullDate(refund.occurredAt))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    if let note = refund.note?.nonEmpty {
-                                        Text(note)
-                                            .font(.caption2)
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                    if refund.refundReimbursableOffsetMinor > 0 {
-                                        Text("抵扣待报销 \(Money.format(refund.refundReimbursableOffsetMinor, currencyCode: refund.currencyCode))")
-                                            .font(.caption2)
-                                            .foregroundStyle(.orange)
-                                    }
-                                }
-                                Spacer()
-                                Text("+\(Money.format(refund.amountMinor, currencyCode: refund.currencyCode))")
-                                    .font(.subheadline.weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.teal)
-                            }
-                        }
-                    }
-                }
-
-                Section("操作") {
-                    if tx.kind == .expense {
-                        Button {
-                            onRequestRefund(detail)
-                        } label: {
-                            Label("发起退款", systemImage: "arrow.uturn.backward")
+                        if !detail.splits.isEmpty {
+                            splitsCard
                         }
 
-                        if detail.pendingReimbursableMinor > 0 {
-                            Button {
-                                onRequestReimbursement(tx.id)
-                            } label: {
-                                Label("核销报销", systemImage: "checkmark.seal")
-                            }
+                        if tx.kind == .expense && tx.reimbursableMinor > 0 {
+                            reimbursementCard
+                        }
 
-                            Button {
-                                isConfirmingWriteOff = true
-                            } label: {
-                                Label("剩余转个人支出", systemImage: "person.badge.minus")
-                                    .foregroundStyle(.orange)
-                            }
+                        if !detail.refunds.isEmpty {
+                            refundsCard
+                        }
+
+                        actionsCard
+
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
                         }
                     }
-
-                    Button(role: .destructive) {
-                        isConfirmingDelete = true
-                    } label: {
-                        Label("删除记录", systemImage: "trash")
-                    }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 24)
                 }
             }
             .navigationTitle("流水详情")
@@ -201,16 +87,226 @@ struct TransactionDetailSheet: View {
         }
     }
 
+    private var heroCard: some View {
+        VStack(spacing: 8) {
+            Text(headerTitle)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.white.opacity(0.84))
+
+            Text(heroAmountText)
+                .font(.system(.largeTitle, design: .rounded).weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+
+            if detail.totalRefundedMinor > 0 {
+                Text("已退 \(Money.format(detail.totalRefundedMinor, currencyCode: tx.currencyCode)) · 净付 \(Money.format(detail.netPaidMinor, currencyCode: tx.currencyCode))")
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.white.opacity(0.18)))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .liquidGlassHeroCard(padding: 20, cornerRadius: 24)
+    }
+
+    private var infoCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "基本信息")
+            VStack(spacing: 0) {
+                infoRow("类型", value: kindLabel)
+                Divider().padding(.leading, 14)
+                infoRow("账户", value: accountsByID[tx.accountID]?.name ?? "账户")
+                if let counterpartyID = tx.counterpartyAccountID {
+                    Divider().padding(.leading, 14)
+                    infoRow("对方账户", value: accountsByID[counterpartyID]?.name ?? "账户")
+                }
+                if tx.feeMinor > 0 {
+                    Divider().padding(.leading, 14)
+                    infoRow("手续费", value: Money.format(tx.feeMinor, currencyCode: tx.currencyCode))
+                }
+                Divider().padding(.leading, 14)
+                infoRow("时间", value: Self.formatFullDate(tx.occurredAt))
+                if let merchant = tx.merchant?.nonEmpty {
+                    Divider().padding(.leading, 14)
+                    infoRow("商户", value: merchant)
+                }
+                if let note = tx.note?.nonEmpty {
+                    Divider().padding(.leading, 14)
+                    infoRow("备注", value: note)
+                }
+            }
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private var splitsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "拆单明细（\(detail.splits.count) 项）")
+            VStack(spacing: 0) {
+                ForEach(Array(detail.splits.enumerated()), id: \.element.id) { index, split in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(categoriesByID[split.categoryID]?.name ?? "分类")
+                                .font(.subheadline.weight(.medium))
+                            if let note = split.note?.nonEmpty {
+                                Text(note)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if split.reimbursableMinor > 0 {
+                                Text("待报销 \(Money.format(split.reimbursableMinor, currencyCode: tx.currencyCode))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        Spacer()
+                        Text(Money.format(split.amountMinor, currencyCode: tx.currencyCode))
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+
+                    if index < detail.splits.count - 1 {
+                        Divider().padding(.leading, 14)
+                    }
+                }
+            }
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private var reimbursementCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "报销状态")
+            VStack(spacing: 0) {
+                infoRow("状态", value: reimbursementStatusLabel)
+                Divider().padding(.leading, 14)
+                infoRow("应报销总额", value: Money.format(tx.reimbursableMinor, currencyCode: tx.currencyCode))
+                Divider().padding(.leading, 14)
+                infoRow("已核销", value: Money.format(tx.reimbursedMinor, currencyCode: tx.currencyCode))
+                if detail.totalRefundReimbursableOffsetMinor > 0 {
+                    Divider().padding(.leading, 14)
+                    infoRow("退款抵扣", value: Money.format(detail.totalRefundReimbursableOffsetMinor, currencyCode: tx.currencyCode))
+                }
+                if tx.writtenOffMinor > 0 {
+                    Divider().padding(.leading, 14)
+                    infoRow("已转个人支出", value: Money.format(tx.writtenOffMinor, currencyCode: tx.currencyCode))
+                }
+                Divider().padding(.leading, 14)
+                infoRow("剩余待报销", value: Money.format(detail.pendingReimbursableMinor, currencyCode: tx.currencyCode))
+            }
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private var refundsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "关联退款（\(detail.refunds.count) 笔）")
+            VStack(spacing: 0) {
+                ForEach(Array(detail.refunds.enumerated()), id: \.element.id) { index, refund in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Self.formatFullDate(refund.occurredAt))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if let note = refund.note?.nonEmpty {
+                                Text(note)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            if refund.refundReimbursableOffsetMinor > 0 {
+                                Text("抵扣待报销 \(Money.format(refund.refundReimbursableOffsetMinor, currencyCode: refund.currencyCode))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        Spacer()
+                        Text("+\(Money.format(refund.amountMinor, currencyCode: refund.currencyCode))")
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.teal)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+
+                    if index < detail.refunds.count - 1 {
+                        Divider().padding(.leading, 14)
+                    }
+                }
+            }
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private var actionsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "操作")
+            VStack(spacing: 0) {
+                if tx.kind == .expense {
+                    actionRow(title: "发起退款", systemImage: "arrow.uturn.backward", tint: environment.themeAccent.accentColor(for: colorScheme)) {
+                        onRequestRefund(detail)
+                    }
+                    Divider().padding(.leading, 14)
+
+                    if detail.pendingReimbursableMinor > 0 {
+                        actionRow(title: "核销报销", systemImage: "checkmark.seal", tint: environment.themeAccent.incomeColor(for: colorScheme)) {
+                            onRequestReimbursement(tx.id)
+                        }
+                        Divider().padding(.leading, 14)
+
+                        actionRow(title: "剩余转个人支出", systemImage: "person.badge.minus", tint: .orange) {
+                            isConfirmingWriteOff = true
+                        }
+                        Divider().padding(.leading, 14)
+                    }
+                }
+
+                actionRow(title: "删除记录", systemImage: "trash", tint: .red) {
+                    isConfirmingDelete = true
+                }
+            }
+            .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private func actionRow(title: String, systemImage: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Label(title, systemImage: systemImage)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(tint)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func infoRow(_ label: String, value: String) -> some View {
         HStack {
             Text(label)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
             Spacer()
             Text(value)
+                .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.trailing)
         }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
     }
 
     private var headerTitle: String {

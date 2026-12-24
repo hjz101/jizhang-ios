@@ -12,11 +12,11 @@ struct MonthlySummaryCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("本月净支出")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.80))
                     Text(Money.format(summary.netExpenseMinor, currencyCode: currencyCode))
                         .font(.system(.largeTitle, design: .rounded).weight(.bold))
                         .monospacedDigit()
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.65)
                 }
@@ -27,17 +27,19 @@ struct MonthlySummaryCard: View {
                     compactMetric(
                         title: "可支配收入",
                         value: Money.format(summary.disposableIncomeMinor, currencyCode: currencyCode),
-                        color: .green
+                        color: .white
                     )
                     compactMetric(
                         title: "本月结余",
                         value: Money.format(summary.netCashFlowMinor, currencyCode: currencyCode, showSign: true),
-                        color: summary.netCashFlowMinor >= 0 ? .primary : .red
+                        color: summary.netCashFlowMinor >= 0 ? Color.white.opacity(0.92) : Color(hex: 0xFFB4B4)
                     )
                 }
             }
 
-            Divider()
+            Rectangle()
+                .fill(Color.white.opacity(0.22))
+                .frame(height: 0.75)
 
             if let pace = budgetPace {
                 budgetSection(pace)
@@ -45,21 +47,21 @@ struct MonthlySummaryCard: View {
                 HStack(spacing: 6) {
                     Image(systemName: "chart.bar.xaxis")
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Color.white.opacity(0.75))
                     Text("尚未设置月度预算，可在「洞察」中配置")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.82))
                 }
             }
         }
-        .cardContainerStyle(padding: 16)
+        .liquidGlassHeroCard(padding: 18, cornerRadius: 26)
     }
 
     private func compactMetric(title: String, value: String, color: Color) -> some View {
         VStack(alignment: .trailing, spacing: 1) {
             Text(title)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.white.opacity(0.74))
             Text(value)
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
@@ -82,18 +84,18 @@ struct MonthlySummaryCard: View {
             HStack {
                 Text("预算进度")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.88))
                 Spacer()
                 if pace.remainingMinor >= 0 {
                     Text("剩余 \(Money.format(pace.remainingMinor, currencyCode: currencyCode))")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(barColor)
+                        .foregroundStyle(.white)
                 } else {
                     Text("超支 \(Money.format(Int64(clamping: pace.remainingMinor.magnitude), currencyCode: currencyCode))")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Color(hex: 0xFFB4B4))
                 }
             }
 
@@ -101,7 +103,7 @@ struct MonthlySummaryCard: View {
                 let width = geometry.size.width
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.primary.opacity(0.08))
+                        .fill(Color.white.opacity(0.22))
                         .frame(height: 10)
 
                     Capsule()
@@ -110,7 +112,7 @@ struct MonthlySummaryCard: View {
 
                     // Vertical reference marker for elapsed month ratio.
                     Rectangle()
-                        .fill(Color.primary.opacity(0.55))
+                        .fill(Color.white.opacity(0.88))
                         .frame(width: 2, height: 16)
                         .offset(x: max(0, min(width - 2, width * elapsedFraction - 1)))
                 }
@@ -122,12 +124,12 @@ struct MonthlySummaryCard: View {
                 Text("已用 \(spentPercent)%（预算 \(Money.format(pace.limitMinor, currencyCode: currencyCode))）")
                     .font(.caption2)
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.80))
                 Spacer()
                 Text("时间进度 \(elapsedPercent)%")
                     .font(.caption2)
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.80))
             }
         }
     }
@@ -150,8 +152,8 @@ struct MonthlySummaryCard: View {
     }
 
     private func paceColor(isOverspent: Bool, spentPercent: Int, elapsedPercent: Int) -> Color {
-        if isOverspent { return .red }
-        if spentPercent > elapsedPercent + 10 { return .orange }
-        return .green
+        if isOverspent { return Color(hex: 0xFF6B6B) }
+        if spentPercent > elapsedPercent + 10 { return Color(hex: 0xFCD34D) }
+        return Color(hex: 0x86EFAC)
     }
 }

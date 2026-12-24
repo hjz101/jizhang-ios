@@ -8,6 +8,7 @@ extension UTType {
 
 struct BackupCenterView: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
 
     private enum ImportMode {
         case bindFolder
@@ -33,166 +34,237 @@ struct BackupCenterView: View {
     }
 
     var body: some View {
-        List {
-            if coordinator.isBookmarkStale {
-                Section {
-                    Label {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("备份目录授权已过期或不可写")
-                                .font(.subheadline.weight(.semibold))
-                            Text("请重新绑定「文件」App 中的外部文件夹（如 iCloud Drive 或本地目录），以确保自动备份正常工作。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                    }
-                }
-            }
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let income = environment.themeAccent.incomeColor(for: colorScheme)
 
-            if coordinator.needsResignBackupReminder {
-                Section {
-                    Label {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if let days = coordinator.daysSinceLastBackup {
-                                Text("已超过 \(days) 天未备份（注意免费签名 7 天续签）")
+        ZStack {
+            LiquidGlassBackground()
+
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    if coordinator.isBookmarkStale {
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("备份目录授权已过期或不可写")
                                     .font(.subheadline.weight(.semibold))
-                            } else {
-                                Text("已有记账数据但尚未备份（注意免费签名 7 天续签）")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            Text("建议立即备份到外部文件夹或手动导出 .jizhangbackup 备份包。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "clock.badge.exclamationmark.fill")
-                            .foregroundStyle(.orange)
-                    }
-                }
-            }
-
-            if let statusMessage {
-                Section {
-                    Label(statusMessage, systemImage: "checkmark.circle.fill")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.green)
-                }
-            }
-
-            if let errorMessage = errorMessage ?? coordinator.lastBackupError {
-                Section {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-            }
-
-            Section {
-                LabeledContent("绑定目录") {
-                    Text(coordinator.hasBoundFolder ? (coordinator.boundFolderName ?? "已绑定外部目录") : "尚未绑定")
-                        .foregroundStyle(coordinator.hasBoundFolder ? .primary : .secondary)
-                }
-
-                LabeledContent("上次备份时间") {
-                    if let lastMs = coordinator.lastBackupAtMs {
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text(Self.formatDateTime(lastMs))
-                                .monospacedDigit()
-                            if let days = coordinator.daysSinceLastBackup {
-                                Text(days == 0 ? "今天已备份" : "\(days) 天前")
-                                    .font(.caption2)
+                                Text("请重新绑定「文件」App 中的外部文件夹（如 iCloud Drive 或本地目录），以确保自动备份正常工作。")
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
                         }
-                    } else {
-                        Text("尚未备份")
-                            .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .liquidGlassTintedCard(tint: .red, padding: 14, cornerRadius: 22)
                     }
-                }
 
-                Button {
-                    importMode = .bindFolder
-                    showImporter = true
-                } label: {
-                    Label(
-                        coordinator.hasBoundFolder ? "重新绑定外部文件夹" : "绑定外部文件夹",
-                        systemImage: "folder.badge.plus"
-                    )
-                }
+                    if coordinator.needsResignBackupReminder {
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                if let days = coordinator.daysSinceLastBackup {
+                                    Text("已超过 \(days) 天未备份（注意免费签名 7 天续签）")
+                                        .font(.subheadline.weight(.semibold))
+                                } else {
+                                    Text("已有记账数据但尚未备份（注意免费签名 7 天续签）")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                                Text("建议立即备份到外部文件夹或手动导出 .jizhangbackup 备份包。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "clock.badge.exclamationmark.fill")
+                                .foregroundStyle(.orange)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .liquidGlassTintedCard(tint: .orange, padding: 14, cornerRadius: 22)
+                    }
 
-                if coordinator.hasBoundFolder {
-                    Button {
-                        performBackupNow()
-                    } label: {
-                        HStack {
-                            Label(
-                                coordinator.isBackingUp ? "正在备份…" : "立即备份到绑定目录",
-                                systemImage: "arrow.triangle.2.circlepath.circle.fill"
-                            )
-                            if coordinator.isBackingUp {
+                    if let statusMessage {
+                        Label(statusMessage, systemImage: "checkmark.circle.fill")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(income)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .liquidGlassTintedCard(tint: income, padding: 12, cornerRadius: 18)
+                    }
+
+                    if let errorMessage = errorMessage ?? coordinator.lastBackupError {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        GlassSectionHeader(title: "自动备份目录（Files）")
+
+                        VStack(spacing: 0) {
+                            HStack {
+                                Text("绑定目录")
+                                    .font(.subheadline)
                                 Spacer()
-                                ProgressView()
+                                Text(coordinator.hasBoundFolder ? (coordinator.boundFolderName ?? "已绑定外部目录") : "尚未绑定")
+                                    .font(.subheadline)
+                                    .foregroundStyle(coordinator.hasBoundFolder ? .primary : .secondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 46)
+
+                            Divider().padding(.leading, 14).opacity(0.55)
+
+                            HStack {
+                                Text("上次备份时间")
+                                    .font(.subheadline)
+                                Spacer()
+                                if let lastMs = coordinator.lastBackupAtMs {
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        Text(Self.formatDateTime(lastMs))
+                                            .font(.subheadline)
+                                            .monospacedDigit()
+                                        if let days = coordinator.daysSinceLastBackup {
+                                            Text(days == 0 ? "今天已备份" : "\(days) 天前")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                } else {
+                                    Text("尚未备份")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+
+                            Divider().padding(.leading, 14).opacity(0.55)
+
+                            backupActionRow(
+                                title: coordinator.hasBoundFolder ? "重新绑定外部文件夹" : "绑定外部文件夹",
+                                systemImage: "folder.badge.plus",
+                                tint: accent
+                            ) {
+                                importMode = .bindFolder
+                                showImporter = true
+                            }
+
+                            if coordinator.hasBoundFolder {
+                                Divider().padding(.leading, 14).opacity(0.55)
+
+                                Button {
+                                    performBackupNow()
+                                } label: {
+                                    HStack {
+                                        Label(
+                                            coordinator.isBackingUp ? "正在备份…" : "立即备份到绑定目录",
+                                            systemImage: "arrow.triangle.2.circlepath.circle.fill"
+                                        )
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(accent)
+                                        Spacer()
+                                        if coordinator.isBackingUp {
+                                            ProgressView()
+                                        } else {
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 48)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(coordinator.isBackingUp || environment.isDatabaseUnavailable)
+
+                                Divider().padding(.leading, 14).opacity(0.55)
+
+                                backupActionRow(
+                                    title: "解除绑定",
+                                    systemImage: "link.badge.minus",
+                                    tint: .red
+                                ) {
+                                    showUnbindConfirmation = true
+                                }
                             }
                         }
+                        .cardContainerStyle(padding: 0, cornerRadius: 22)
+
+                        Text("应用切入后台且存在新数据时，会自动向绑定目录写入经过 SHA-256 校验的 .jizhangbackup 完整快照，并最多保留最近 10 份。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
                     }
-                    .disabled(coordinator.isBackingUp || environment.isDatabaseUnavailable)
 
-                    Button(role: .destructive) {
-                        showUnbindConfirmation = true
-                    } label: {
-                        Label("解除绑定", systemImage: "link.badge.minus")
+                    VStack(alignment: .leading, spacing: 8) {
+                        GlassSectionHeader(title: "手动导出（零锁定）")
+
+                        VStack(spacing: 0) {
+                            backupActionRow(
+                                title: "一键导出备份包（.jizhangbackup）",
+                                systemImage: "shippingbox.fill",
+                                tint: accent
+                            ) {
+                                prepareBackupExport()
+                            }
+                            .disabled(environment.isDatabaseUnavailable)
+
+                            Divider().padding(.leading, 14).opacity(0.55)
+
+                            backupActionRow(
+                                title: "全量 CSV 导出（免费永久开放）",
+                                systemImage: "tablecells",
+                                tint: income
+                            ) {
+                                prepareDataExport(format: .csv)
+                            }
+                            .disabled(environment.isDatabaseUnavailable)
+
+                            Divider().padding(.leading, 14).opacity(0.55)
+
+                            backupActionRow(
+                                title: "全量 JSON 导出（免费永久开放）",
+                                systemImage: "curlybraces",
+                                tint: .indigo
+                            ) {
+                                prepareDataExport(format: .json)
+                            }
+                            .disabled(environment.isDatabaseUnavailable)
+                        }
+                        .cardContainerStyle(padding: 0, cornerRadius: 22)
+
+                        Text("CSV 导出当前活动账本的人类可读流水明细（UTF-8 BOM，兼容 Excel/Numbers）；JSON 完整导出拆单、退款冲减、报销关联与工资记录。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        GlassSectionHeader(title: "恢复数据")
+
+                        backupActionRow(
+                            title: "从 .jizhangbackup 恢复数据",
+                            systemImage: "arrow.uturn.backward.circle.fill",
+                            tint: .orange
+                        ) {
+                            importMode = .restoreBackup
+                            showImporter = true
+                        }
+                        .disabled(coordinator.isBackingUp)
+                        .cardContainerStyle(padding: 0, cornerRadius: 22)
+
+                        Text("恢复前将先执行 SHA-256 校验与 SQLite 完整性检查，并展示备份预览信息供您确认；覆盖前会自动留存一份本地安全备份。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
                     }
                 }
-            } header: {
-                Text("自动备份目录（Files）")
-            } footer: {
-                Text("应用切入后台且存在新数据时，会自动向绑定目录写入经过 SHA-256 校验的 .jizhangbackup 完整快照，并最多保留最近 10 份。")
-            }
-
-            Section {
-                Button {
-                    prepareBackupExport()
-                } label: {
-                    Label("一键导出备份包（.jizhangbackup）", systemImage: "shippingbox.fill")
-                }
-                .disabled(environment.isDatabaseUnavailable)
-
-                Button {
-                    prepareDataExport(format: .csv)
-                } label: {
-                    Label("全量 CSV 导出（免费永久开放）", systemImage: "tablecells")
-                }
-                .disabled(environment.isDatabaseUnavailable)
-
-                Button {
-                    prepareDataExport(format: .json)
-                } label: {
-                    Label("全量 JSON 导出（免费永久开放）", systemImage: "curlybraces")
-                }
-                .disabled(environment.isDatabaseUnavailable)
-            } header: {
-                Text("手动导出（零锁定）")
-            } footer: {
-                Text("CSV 导出当前活动账本的人类可读流水明细（UTF-8 BOM，兼容 Excel/Numbers）；JSON 完整导出拆单、退款冲减、报销关联与工资记录。")
-            }
-
-            Section {
-                Button {
-                    importMode = .restoreBackup
-                    showImporter = true
-                } label: {
-                    Label("从 .jizhangbackup 恢复数据", systemImage: "arrow.uturn.backward.circle.fill")
-                }
-                .disabled(coordinator.isBackingUp)
-            } header: {
-                Text("恢复数据")
-            } footer: {
-                Text("恢复前将先执行 SHA-256 校验与 SQLite 完整性检查，并展示备份预览信息供您确认；覆盖前会自动留存一份本地安全备份。")
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 28)
             }
         }
-        .listStyle(.insetGrouped)
         .navigationTitle("备份与恢复")
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(
@@ -255,6 +327,29 @@ struct BackupCenterView: View {
                 "校验通过，确定用以下备份覆盖当前数据库？\n备份时间：\(Self.formatDateTime(preview.manifest.createdAtMs))\n账本数：\(preview.manifest.ledgerCount)\n流水数：\(preview.manifest.transactionCount)\n数据结构版本：\(preview.manifest.appSchemaVersion)"
             )
         }
+    }
+
+    private func backupActionRow(
+        title: String,
+        systemImage: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack {
+                Label(title, systemImage: systemImage)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(tint)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func handleFolderSelection(_ result: Result<[URL], Error>) {

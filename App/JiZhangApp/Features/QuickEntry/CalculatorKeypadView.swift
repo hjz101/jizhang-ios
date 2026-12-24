@@ -3,6 +3,9 @@ import SwiftUI
 import UIKit
 
 struct CalculatorKeypadView: View {
+    @Environment(AppEnvironment.self) private var environment
+    @Environment(\.colorScheme) private var colorScheme
+
     @Binding var expression: String
     let currencyCode: String
     let requirePositive: Bool
@@ -19,76 +22,87 @@ struct CalculatorKeypadView: View {
     }
 
     var body: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+
         VStack(spacing: 10) {
             expressionDisplay
 
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                GridRow {
-                    digitButton("7")
-                    digitButton("8")
-                    digitButton("9")
-                    backspaceButton
-                }
-                GridRow {
-                    digitButton("4")
-                    digitButton("5")
-                    digitButton("6")
-                    operatorButton("+")
-                }
-                GridRow {
-                    digitButton("1")
-                    digitButton("2")
-                    digitButton("3")
-                    operatorButton("-")
-                }
-                GridRow {
-                    decimalButton
-                    digitButton("0")
-                    operatorButton("×")
-                    operatorButton("÷")
-                }
-            }
-
-            HStack(spacing: 10) {
-                if showSaveAnother {
-                    Button {
-                        tapHaptic()
-                        onSaveAnother()
-                    } label: {
-                        Text("再记一笔")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 48)
+            GlassEffectContainer(spacing: 8) {
+                VStack(spacing: 10) {
+                    Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                        GridRow {
+                            digitButton("7")
+                            digitButton("8")
+                            digitButton("9")
+                            backspaceButton
+                        }
+                        GridRow {
+                            digitButton("4")
+                            digitButton("5")
+                            digitButton("6")
+                            operatorButton("+", accent: accent)
+                        }
+                        GridRow {
+                            digitButton("1")
+                            digitButton("2")
+                            digitButton("3")
+                            operatorButton("-", accent: accent)
+                        }
+                        GridRow {
+                            decimalButton
+                            digitButton("0")
+                            operatorButton("×", accent: accent)
+                            operatorButton("÷", accent: accent)
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .tint(.accentColor)
-                    .disabled(!canSubmit)
-                }
 
-                Button {
-                    tapHaptic()
-                    onPrimaryAction()
-                } label: {
-                    Text(primaryActionTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                    HStack(spacing: 10) {
+                        if showSaveAnother {
+                            Button {
+                                tapHaptic()
+                                onSaveAnother()
+                            } label: {
+                                Text("再记一笔")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(canSubmit ? accent : .secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 48)
+                                    .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffect(
+                                canSubmit ? .regular.tint(accent.opacity(0.14)).interactive() : .regular,
+                                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            )
+                            .disabled(!canSubmit)
+                        }
+
+                        Button {
+                            tapHaptic()
+                            onPrimaryAction()
+                        } label: {
+                            Text(primaryActionTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(canSubmit ? Color.white : Color.secondary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                        .fill(canSubmit ? accent.opacity(0.92) : Color.primary.opacity(0.08))
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(
+                            canSubmit ? .regular.tint(accent).interactive() : .regular,
+                            in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        )
+                        .disabled(!canSubmit)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.accentColor)
-                .disabled(!canSubmit)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .cardContainerStyle(padding: 13, cornerRadius: 24)
     }
 
     private var canSubmit: Bool {
@@ -115,8 +129,8 @@ struct CalculatorKeypadView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(.tertiarySystemGroupedBackground))
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045))
         )
     }
 
@@ -153,12 +167,10 @@ struct CalculatorKeypadView: View {
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(.tertiarySystemGroupedBackground))
-                )
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var decimalButton: some View {
@@ -171,30 +183,29 @@ struct CalculatorKeypadView: View {
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(.tertiarySystemGroupedBackground))
-                )
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func operatorButton(_ op: String) -> some View {
+    private func operatorButton(_ op: String, accent: Color) -> some View {
         Button {
             tapHaptic()
             appendOperator(op)
         } label: {
             Text(op)
                 .font(.title3.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(accent)
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.12))
-                )
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .glassEffect(
+            .regular.tint(accent.opacity(colorScheme == .dark ? 0.22 : 0.14)).interactive(),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
     }
 
     private var backspaceButton: some View {
@@ -209,12 +220,10 @@ struct CalculatorKeypadView: View {
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(.tertiarySystemGroupedBackground))
-                )
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                 tapHaptic()
