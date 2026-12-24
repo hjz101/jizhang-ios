@@ -34,10 +34,13 @@ enum StagedBillImportStore: Sendable {
             appropriateFor: nil,
             create: true
         )
-        let rootURL = appSupportURL
+        var rootURL = appSupportURL
             .appendingPathComponent("JiZhang", isDirectory: true)
             .appendingPathComponent("StagedImports", isDirectory: true)
         try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? rootURL.setResourceValues(resourceValues)
         return rootURL
     }
 
