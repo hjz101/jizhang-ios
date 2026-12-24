@@ -32,6 +32,7 @@ struct LedgerTabView: View {
     @State private var summary: MonthlySummary?
     @State private var budgetPace: BudgetPace?
     @State private var needsSalarySlip: Bool = false
+    @State private var pendingInboxCount: Int = 0
     @State private var transactions: [TransactionDetail] = []
     @State private var categoriesByID: [UUID: LedgerCore.Category] = [:]
     @State private var categories: [LedgerCore.Category] = []
@@ -142,6 +143,10 @@ struct LedgerTabView: View {
                         }
 
                         searchAndFilterCard
+
+                        if pendingInboxCount > 0 {
+                            pendingInboxBanner
+                        }
 
                         if isSearchActive {
                             searchResultBadge
@@ -267,6 +272,9 @@ struct LedgerTabView: View {
                 }
             } message: { _ in
                 Text("删除后将移除本月整条工资单记录（含关联公积金入账），并同步更新账户余额。")
+            }
+            .onAppear {
+                refreshPendingCount()
             }
             .task(id: queryTaskKey) {
                 loadData()
@@ -544,6 +552,39 @@ struct LedgerTabView: View {
         .cardContainerStyle(padding: 0, cornerRadius: 22)
     }
 
+    private var pendingInboxBanner: some View {
+        let tint = Color.orange
+        return NavigationLink {
+            PendingInboxView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "tray.full.fill")
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(tint.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("待确认收件箱 (\(pendingInboxCount))")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                    Text("有 \(pendingInboxCount) 笔自动识别草稿等待核对入账")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .liquidGlassTintedCard(tint: tint, padding: 14, cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
+    }
+
     private var salaryBanner: some View {
         let incomeTint = environment.themeAccent.incomeColor(for: colorScheme)
         return Button {
@@ -576,6 +617,11 @@ struct LedgerTabView: View {
         .buttonStyle(.plain)
     }
 
+    private func refreshPendingCount() {
+        let ledgerID = activeLedger?.id ?? environment.activeLedgerID
+        pendingInboxCount = (try? environment.pendingInboxRepository.pendingCount(ledgerID: ledgerID)) ?? 0
+    }
+
     private func shiftMonth(by delta: Int) {
         let comps = DateComponents(year: selectedYear, month: selectedMonth + delta, day: 1)
         if let date = Self.gregorianCalendar.date(from: comps) {
@@ -599,6 +645,8 @@ struct LedgerTabView: View {
             let ledger = ledgers.first(where: { $0.id == environment.activeLedgerID }) ?? ledgers.first
             activeLedger = ledger
             guard let ledgerID = ledger?.id else { return }
+
+            pendingInboxCount = try environment.pendingInboxRepository.pendingCount(ledgerID: ledgerID)
 
             let allCategories = try environment.ledgerRepository.listCategories(
                 ledgerID: ledgerID,
