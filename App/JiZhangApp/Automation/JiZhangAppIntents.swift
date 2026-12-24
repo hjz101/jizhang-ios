@@ -1,0 +1,361 @@
+import AppIntents
+import Foundation
+import LedgerCore
+import UniformTypeIdentifiers
+
+enum JiZhangIntentError: LocalizedError, Sendable {
+    case invalidAmount
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidAmount:
+            "请输入大于 0 的有效金额。"
+        }
+    }
+}
+
+struct QuickAddTransactionIntent: AppIntent {
+    static let title: LocalizedStringResource = "快速记账"
+    static let description = IntentDescription("通过 Apple Pay、Siri 或快捷指令快速记账或加入待确认收件箱。")
+    static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "金额")
+    var amount: Double
+
+    @Parameter(title: "商户")
+    var merchant: String?
+
+    @Parameter(title: "账户名称")
+    var accountName: String?
+
+    @Parameter(title: "备注")
+    var note: String?
+
+    @Parameter(title: "直接入账", default: false)
+    var saveDirectly: Bool
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard amount.isFinite, amount > 0 else {
+            throw JiZhangIntentError.invalidAmount
+        }
+        let formattedAmount = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), amount)
+        guard let amountMinor = try? Money.parseMinorUnits(formattedAmount), amountMinor > 0 else {
+            throw JiZhangIntentError.invalidAmount
+        }
+
+        let cleanMerchant = AutomationIntentExecutor.trimmedNonEmpty(merchant)
+        let cleanAccountName = AutomationIntentExecutor.trimmedNonEmpty(accountName)
+        let cleanNote = AutomationIntentExecutor.trimmedNonEmpty(note)
+        let source: InboxSource = cleanAccountName != nil ? .applePay : .shortcut
+        let occurredAtMs = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+
+        let rawSummary = [
+            cleanMerchant,
+            formattedAmount,
+            cleanAccountName,
+            cleanNote
+        ]
+        .compactMap { $0 }
+        .joined(separator: " | ")
+
+        let draft = ParsedAutomationDraft(
+            source: source,
+            kind: .expense,
+            amountMinor: amountMinor,
+            occurredAtMs: occurredAtMs,
+            merchant: cleanMerchant,
+            accountHint: cleanAccountName,
+            cardLast4: nil,
+            note: cleanNote,
+            confidence: cleanAccountName != nil ? 90 : 70,
+            rawText: rawSummary
+        )
+
+        let dialogText = try AutomationIntentExecutor.process(
+            draft: draft,
+            shouldSaveDirectly: { matchedAccountID in
+                saveDirectly && matchedAccountID != nil
+            }
+        )
+        return .result(dialog: IntentDialog(stringLiteral: dialogText))
+    }
+}
+
+struct ParseBankSMSIntent: AppIntent {
+    static let title: LocalizedStringResource = "解析银行动账短信"
+    static let description = IntentDescription("解析银行动账短信（优先适配建行 95533），自动入账或写入待确认收件箱。")
+    static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "短信内容")
+    var smsText: String
+
+    @Parameter(title: "高置信度自动入账", default: false)
+    var autoSaveHighConfidence: Bool
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let draft = BankSMSParser.parse(smsText) else {
+            return .result(dialog: IntentDialog("未识别为有效的银行动账短信，已忽略。"))
+        }
+
+        let dialogText = try AutomationIntentExecutor.process(
+            draft: draft,
+            shouldSaveDirectly: { matchedAccountID in
+                autoSaveHighConfidence
+                    && draft.confidence >= 85
+                    && matchedAccountID != nil
+                    && (draft.kind == .expense || draft.kind == .income)
+            }
+        )
+        return .result(dialog: IntentDialog(stringLiteral: dialogText))
+    }
+}
+
+struct ParsePaymentScreenshotIntent: AppIntent {
+    static let title: LocalizedStringResource = "识别支付截图记账"
+    static let description = IntentDescription("通过本地 Vision OCR 识别支付截图，自动入账或写入待确认收件箱。")
+    static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "支付截图", supportedContentTypes: [.image])
+    var screenshot: IntentFile
+
+    @Parameter(title: "高置信度自动入账", default: false)
+    var autoSaveHighConfidence: Bool
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let lines = try await VisionOCRService.recognizeTextLines(from: screenshot.data)
+        guard let draft = PaymentScreenshotParser.parse(lines: lines) else {
+            return .result(dialog: IntentDialog("未能从截图中识别出有效支付金额。"))
+        }
+
+        let dialogText = try AutomationIntentExecutor.process(
+            draft: draft,
+            shouldSaveDirectly: { matchedAccountID in
+                autoSaveHighConfidence
+                    && draft.confidence >= 85
+                    && matchedAccountID != nil
+                    && (draft.kind == .expense || draft.kind == .income)
+            }
+        )
+        return .result(dialog: IntentDialog(stringLiteral: dialogText))
+    }
+}
+
+struct JiZhangAppShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: QuickAddTransactionIntent(),
+            phrases: [
+                "用\(.applicationName)快速记账",
+                "在\(.applicationName)记一笔"
+            ],
+            shortTitle: "快速记账",
+            systemImageName: "plus.circle.fill"
+        )
+        AppShortcut(
+            intent: ParseBankSMSIntent(),
+            phrases: [
+                "用\(.applicationName)解析银行短信"
+            ],
+            shortTitle: "解析银行短信",
+            systemImageName: "message.badge.filled.fill"
+        )
+        AppShortcut(
+            intent: ParsePaymentScreenshotIntent(),
+            phrases: [
+                "用\(.applicationName)识别截图记账"
+            ],
+            shortTitle: "识别截图记账",
+            systemImageName: "doc.text.viewfinder"
+        )
+    }
+}
+
+private enum AutomationIntentExecutor {
+    static func process(
+        draft: ParsedAutomationDraft,
+        shouldSaveDirectly: (UUID?) -> Bool
+    ) throws -> String {
+        let paths = try AppEnvironment.sharedDatabasePaths()
+        let database = try DatabaseManager(
+            path: paths.databaseURL.path,
+            backupsDirectory: paths.backupsDirectoryURL
+        )
+
+        let defaults = UserDefaults.standard
+        let storedUserID = defaults.string(forKey: AppEnvironment.Keys.localUserID)
+            .flatMap(UUID.init(uuidString:))
+        let resolvedUserID = storedUserID ?? UUID()
+        let bootstrap = try database.bootstrapDefaultPersonalLedger(localUserID: resolvedUserID)
+        if storedUserID == nil || bootstrap.userID != storedUserID {
+            defaults.set(bootstrap.userID.uuidString, forKey: AppEnvironment.Keys.localUserID)
+        }
+
+        let ledgerRepo = LedgerRepository(database: database)
+        let ledgers = try ledgerRepo.listLedgers()
+        let storedActiveLedgerID = defaults.string(forKey: AppEnvironment.Keys.activeLedgerID)
+            .flatMap(UUID.init(uuidString:))
+        let ledgerID: UUID
+        if let storedActiveLedgerID, ledgers.contains(where: { $0.id == storedActiveLedgerID }) {
+            ledgerID = storedActiveLedgerID
+        } else {
+            ledgerID = bootstrap.ledgerID
+            defaults.set(ledgerID.uuidString, forKey: AppEnvironment.Keys.activeLedgerID)
+        }
+
+        let accountRepo = AccountRepository(database: database)
+        let accounts = try accountRepo
+            .listAccountBalances(ledgerID: ledgerID, includeArchived: false)
+            .map(\.account)
+            .filter { $0.type != .receivable }
+
+        let ruleRepo = MerchantRuleRepository(database: database)
+        let ruleMatch = try ruleRepo.match(
+            ledgerID: ledgerID,
+            merchant: draft.merchant ?? "",
+            itemDescription: draft.note ?? ""
+        )
+
+        let matchedAccount = matchAccount(
+            cardLast4: draft.cardLast4,
+            accountHint: draft.accountHint,
+            ruleDefaultAccountID: ruleMatch?.defaultAccountID,
+            in: accounts
+        )
+        let matchedCategoryID = try resolveCategoryID(
+            ruleMatch: ruleMatch,
+            for: draft.kind,
+            ledgerID: ledgerID,
+            ledgerRepository: ledgerRepo
+        )
+
+        let savedDirectly: Bool
+        if shouldSaveDirectly(matchedAccount?.id), let accountID = matchedAccount?.id {
+            let txRepo = TransactionRepository(database: database)
+            switch draft.kind {
+            case .expense:
+                _ = try txRepo.createExpense(
+                    CreateExpenseInput(
+                        ledgerID: ledgerID,
+                        accountID: accountID,
+                        categoryID: matchedCategoryID,
+                        amountMinor: draft.amountMinor,
+                        occurredAtMs: draft.occurredAtMs,
+                        merchant: draft.merchant,
+                        note: draft.note,
+                        actorID: bootstrap.userID
+                    )
+                )
+                savedDirectly = true
+            case .income:
+                _ = try txRepo.createIncome(
+                    CreateIncomeInput(
+                        ledgerID: ledgerID,
+                        accountID: accountID,
+                        categoryID: matchedCategoryID,
+                        amountMinor: draft.amountMinor,
+                        occurredAtMs: draft.occurredAtMs,
+                        merchant: draft.merchant,
+                        note: draft.note,
+                        actorID: bootstrap.userID
+                    )
+                )
+                savedDirectly = true
+            default:
+                savedDirectly = false
+            }
+        } else {
+            savedDirectly = false
+        }
+
+        if !savedDirectly {
+            let inboxRepo = PendingInboxRepository(database: database)
+            try inboxRepo.enqueue(
+                ledgerID: ledgerID,
+                draft: draft,
+                matchedAccountID: matchedAccount?.id,
+                matchedCategoryID: matchedCategoryID
+            )
+        }
+
+        NotificationCenter.default.post(name: .jizhangExternalDataDidChange, object: nil)
+
+        let label = trimmedNonEmpty(draft.merchant) ?? fallbackLabel(for: draft.kind)
+        let currencyCode = matchedAccount?.currencyCode ?? "CNY"
+        let amountText = Money.format(draft.amountMinor, currencyCode: currencyCode)
+        return savedDirectly
+            ? "已入账：\(label) \(amountText)"
+            : "已加入待确认收件箱：\(label) \(amountText)"
+    }
+
+    static func trimmedNonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func matchAccount(
+        cardLast4: String?,
+        accountHint: String?,
+        ruleDefaultAccountID: UUID?,
+        in accounts: [Account]
+    ) -> Account? {
+        if let last4 = trimmedNonEmpty(cardLast4),
+           let byLast4 = accounts.first(where: { $0.name.contains(last4) }) {
+            return byLast4
+        }
+        if let hint = trimmedNonEmpty(accountHint),
+           let byHint = accounts.first(where: {
+               $0.name.localizedCaseInsensitiveContains(hint)
+                   || hint.localizedCaseInsensitiveContains($0.name)
+           }) {
+            return byHint
+        }
+        if let ruleDefaultAccountID,
+           let byRule = accounts.first(where: { $0.id == ruleDefaultAccountID }) {
+            return byRule
+        }
+        return nil
+    }
+
+    private static func resolveCategoryID(
+        ruleMatch: MerchantRuleMatch?,
+        for kind: TransactionKind,
+        ledgerID: UUID,
+        ledgerRepository: LedgerRepository
+    ) throws -> UUID? {
+        guard let candidateID = ruleMatch?.categoryID else {
+            return nil
+        }
+        let expectedDirection: CategoryDirection?
+        switch kind {
+        case .expense, .refund:
+            expectedDirection = .expense
+        case .income:
+            expectedDirection = .income
+        case .transfer, .reimbursementSettlement, .salaryCredit, .balanceAdjustment:
+            expectedDirection = nil
+        }
+        guard let expectedDirection else {
+            return nil
+        }
+        let validCategories = try ledgerRepository.listCategories(
+            ledgerID: ledgerID,
+            direction: expectedDirection
+        )
+        return validCategories.contains(where: { $0.id == candidateID }) ? candidateID : nil
+    }
+
+    private static func fallbackLabel(for kind: TransactionKind) -> String {
+        switch kind {
+        case .expense: "支出"
+        case .income: "收入"
+        case .refund: "退款"
+        case .transfer: "转账"
+        case .reimbursementSettlement: "报销入账"
+        case .salaryCredit: "工资入账"
+        case .balanceAdjustment: "余额校准"
+        }
+    }
+}

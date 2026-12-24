@@ -2,23 +2,31 @@ import Foundation
 import LedgerCore
 import Observation
 
+extension Notification.Name {
+    static let jizhangExternalDataDidChange = Notification.Name("jizhang.app.externalDataDidChange")
+}
+
 @Observable
 @MainActor
 final class AppEnvironment {
-    private enum Keys {
-        static let localUserID = "jizhang.app.localUserID"
-        static let activeLedgerID = "jizhang.app.activeLedgerID"
-        static let launchToQuickEntry = "jizhang.app.launchToQuickEntry"
-        static let lastMutationAtMs = "jizhang.app.lastMutationAtMs"
-        static let themeAccent = "jizhang.app.themeAccent"
-        static let appearanceMode = "jizhang.app.appearanceMode"
+    enum Keys {
+        nonisolated static let localUserID = "jizhang.app.localUserID"
+        nonisolated static let activeLedgerID = "jizhang.app.activeLedgerID"
+        nonisolated static let launchToQuickEntry = "jizhang.app.launchToQuickEntry"
+        nonisolated static let lastMutationAtMs = "jizhang.app.lastMutationAtMs"
+        nonisolated static let themeAccent = "jizhang.app.themeAccent"
+        nonisolated static let appearanceMode = "jizhang.app.appearanceMode"
+        nonisolated static let useOnDeviceAI = "jizhang.app.useOnDeviceAI"
+        nonisolated static let byokConfiguration = "jizhang.app.byokConfiguration"
     }
 
     private let userDefaults: UserDefaults
+    private let externalDataObserver = ExternalDataObserver()
 
     let databaseURL: URL
     let backupsDirectoryURL: URL
     let externalBackupCoordinator: ExternalBackupCoordinator
+    let secretStore: any SecretStore
 
     private(set) var localUserID: UUID
     var activeLedgerID: UUID {
@@ -41,6 +49,18 @@ final class AppEnvironment {
             userDefaults.set(appearanceMode.rawValue, forKey: Keys.appearanceMode)
         }
     }
+    var useOnDeviceAI: Bool {
+        didSet {
+            userDefaults.set(useOnDeviceAI, forKey: Keys.useOnDeviceAI)
+        }
+    }
+    var byokConfiguration: BYOKConfiguration {
+        didSet {
+            if let data = try? JSONEncoder().encode(byokConfiguration) {
+                userDefaults.set(data, forKey: Keys.byokConfiguration)
+            }
+        }
+    }
     private(set) var lastMutationAtMs: Int64 {
         didSet {
             userDefaults.set(lastMutationAtMs, forKey: Keys.lastMutationAtMs)
@@ -57,10 +77,13 @@ final class AppEnvironment {
     private(set) var salaryRepository: SalaryRepository
     private(set) var budgetRepository: BudgetRepository
     private(set) var insightsService: InsightsService
+    private(set) var merchantRuleRepository: MerchantRuleRepository
+    private(set) var columnMappingTemplateRepository: ColumnMappingTemplateRepository
+    private(set) var importPipeline: ImportPipeline
+    private(set) var pendingInboxRepository: PendingInboxRepository
+    private(set) var smartEntryCoordinator: SmartEntryCoordinator
 
-    init(userDefaults: UserDefaults = .standard) throws {
-        self.userDefaults = userDefaults
-
+    nonisolated static func sharedDatabasePaths() throws -> (databaseURL: URL, backupsDirectoryURL: URL) {
         let appSupportURL = try FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
@@ -68,8 +91,22 @@ final class AppEnvironment {
             create: true
         )
         let dataRootURL = appSupportURL.appendingPathComponent("JiZhang", isDirectory: true)
-        self.databaseURL = dataRootURL.appendingPathComponent("ledger.sqlite")
-        self.backupsDirectoryURL = dataRootURL.appendingPathComponent("Backups", isDirectory: true)
+        return (
+            databaseURL: dataRootURL.appendingPathComponent("ledger.sqlite"),
+            backupsDirectoryURL: dataRootURL.appendingPathComponent("Backups", isDirectory: true)
+        )
+    }
+
+    init(
+        userDefaults: UserDefaults = .standard,
+        secretStore: any SecretStore = KeychainSecretStore()
+    ) throws {
+        self.userDefaults = userDefaults
+        self.secretStore = secretStore
+
+        let paths = try Self.sharedDatabasePaths()
+        self.databaseURL = paths.databaseURL
+        self.backupsDirectoryURL = paths.backupsDirectoryURL
 
         let storedUserID = userDefaults.string(forKey: Keys.localUserID).flatMap(UUID.init(uuidString:))
         let resolvedUserID = storedUserID ?? UUID()
@@ -85,6 +122,8 @@ final class AppEnvironment {
             .flatMap(AppThemeAccent.init(rawValue:)) ?? .glacier
         self.appearanceMode = userDefaults.string(forKey: Keys.appearanceMode)
             .flatMap(AppAppearanceMode.init(rawValue:)) ?? .system
+        self.useOnDeviceAI = Self.readUseOnDeviceAI(from: userDefaults)
+        self.byokConfiguration = Self.readBYOKConfiguration(from: userDefaults)
         self.lastMutationAtMs = storedMutationAtMs
         self.externalBackupCoordinator = ExternalBackupCoordinator(
             userDefaults: userDefaults,
@@ -112,6 +151,7 @@ final class AppEnvironment {
             userDefaults.set(initialLedgerID.uuidString, forKey: Keys.activeLedgerID)
         }
 
+        let merchantRuleRepo = MerchantRuleRepository(database: db)
         self.activeLedgerID = initialLedgerID
         self.databaseManager = db
         self.ledgerRepository = ledgerRepo
@@ -120,6 +160,41 @@ final class AppEnvironment {
         self.salaryRepository = SalaryRepository(database: db)
         self.budgetRepository = BudgetRepository(database: db)
         self.insightsService = InsightsService(database: db)
+        self.merchantRuleRepository = merchantRuleRepo
+        self.columnMappingTemplateRepository = ColumnMappingTemplateRepository(database: db)
+        self.importPipeline = ImportPipeline(database: db)
+        self.pendingInboxRepository = PendingInboxRepository(database: db)
+        self.smartEntryCoordinator = Self.makeSmartEntryCoordinator(
+            database: db,
+            merchantRuleRepository: merchantRuleRepo,
+            ledgerRepository: ledgerRepo,
+            secretStore: secretStore,
+            userDefaults: userDefaults
+        )
+
+        self.externalDataObserver.attach(
+            NotificationCenter.default.addObserver(
+                forName: .jizhangExternalDataDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.notifyMutation()
+                }
+            }
+        )
+    }
+
+    func saveBYOKAPIKey(_ key: String) throws {
+        try secretStore.saveAPIKey(key)
+    }
+
+    func hasBYOKAPIKey() -> Bool {
+        (try? secretStore.loadAPIKey()) != nil
+    }
+
+    func clearBYOKAPIKey() throws {
+        try secretStore.deleteAPIKey()
     }
 
     func notifyMutation() {
@@ -190,6 +265,7 @@ final class AppEnvironment {
         let newLedgerRepo = LedgerRepository(database: newDB)
         let ledgers = try newLedgerRepo.listLedgers()
 
+        let newMerchantRuleRepo = MerchantRuleRepository(database: newDB)
         databaseManager = newDB
         ledgerRepository = newLedgerRepo
         accountRepository = AccountRepository(database: newDB)
@@ -197,6 +273,17 @@ final class AppEnvironment {
         salaryRepository = SalaryRepository(database: newDB)
         budgetRepository = BudgetRepository(database: newDB)
         insightsService = InsightsService(database: newDB)
+        merchantRuleRepository = newMerchantRuleRepo
+        columnMappingTemplateRepository = ColumnMappingTemplateRepository(database: newDB)
+        importPipeline = ImportPipeline(database: newDB)
+        pendingInboxRepository = PendingInboxRepository(database: newDB)
+        smartEntryCoordinator = Self.makeSmartEntryCoordinator(
+            database: newDB,
+            merchantRuleRepository: newMerchantRuleRepo,
+            ledgerRepository: newLedgerRepo,
+            secretStore: secretStore,
+            userDefaults: userDefaults
+        )
 
         localUserID = bootstrap.userID
         userDefaults.set(bootstrap.userID.uuidString, forKey: Keys.localUserID)
@@ -205,6 +292,69 @@ final class AppEnvironment {
             activeLedgerID = preferredLedgerID
         } else {
             activeLedgerID = bootstrap.ledgerID
+        }
+    }
+
+    nonisolated private static func readUseOnDeviceAI(from userDefaults: UserDefaults) -> Bool {
+        userDefaults.bool(forKey: Keys.useOnDeviceAI)
+    }
+
+    nonisolated private static func readBYOKConfiguration(from userDefaults: UserDefaults) -> BYOKConfiguration {
+        guard let data = userDefaults.data(forKey: Keys.byokConfiguration),
+              let decoded = try? JSONDecoder().decode(BYOKConfiguration.self, from: data) else {
+            return .defaultValue
+        }
+        return decoded
+    }
+
+    nonisolated private static func makeSmartEntryCoordinator(
+        database: DatabaseManager,
+        merchantRuleRepository: MerchantRuleRepository,
+        ledgerRepository: LedgerRepository,
+        secretStore: any SecretStore,
+        userDefaults: UserDefaults
+    ) -> SmartEntryCoordinator {
+        // UserDefaults is thread-safe for key reads/writes per Foundation docs.
+        let defaultsBox = SendableUserDefaults(storage: userDefaults)
+        return SmartEntryCoordinator(
+            database: database,
+            merchantRuleRepository: merchantRuleRepository,
+            ledgerRepository: ledgerRepository,
+            secretStore: secretStore,
+            httpTransport: URLSessionHTTPTransport(),
+            useOnDeviceAI: {
+                Self.readUseOnDeviceAI(from: defaultsBox.storage)
+            },
+            byokConfig: {
+                Self.readBYOKConfiguration(from: defaultsBox.storage)
+            }
+        )
+    }
+}
+
+private struct SendableUserDefaults: @unchecked Sendable {
+    let storage: UserDefaults
+}
+
+private final class ExternalDataObserver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: (any NSObjectProtocol)?
+
+    func attach(_ newToken: any NSObjectProtocol) {
+        let previous = lock.withLock {
+            let old = token
+            token = newToken
+            return old
+        }
+        if let previous {
+            NotificationCenter.default.removeObserver(previous)
+        }
+    }
+
+    deinit {
+        let existing = lock.withLock { token }
+        if let existing {
+            NotificationCenter.default.removeObserver(existing)
         }
     }
 }
