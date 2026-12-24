@@ -821,3 +821,195 @@ private func balanceMap(_ env: TestEnv, asOfMs: Int64? = nil) throws -> [UUID: I
     #expect(outboxTypes.filter { $0 == "transaction:insert" }.count == 2)
     #expect(outboxTypes.filter { $0 == "transaction_split:insert" }.count == 2)
 }
+
+@Test func splitExpenseValidatesTopLevelReimbursableMatchesSplitSum() throws {
+    let env = try makeTestEnv()
+    let t0: Int64 = 1_700_000_000_000
+
+    #expect(throws: TransactionValidationError.splitReimbursableSumMismatch(expected: 60_000, actual: 10_000)) {
+        _ = try env.txRepo.createExpense(
+            CreateExpenseInput(
+                ledgerID: env.ctx.ledgerID,
+                accountID: env.debit.id,
+                amountMinor: 80_000,
+                reimbursableMinor: 10_000,
+                splits: [
+                    SplitInput(categoryID: env.diningCategory.id, amountMinor: 60_000, reimbursableMinor: 60_000),
+                    SplitInput(categoryID: env.shoppingCategory.id, amountMinor: 20_000, reimbursableMinor: 0)
+                ],
+                occurredAtMs: t0,
+                actorID: env.ctx.userID
+            )
+        )
+    }
+
+    let countAfterRejection = try env.db.reader.read { db in
+        try Transaction.filter(Column("ledger_id") == env.ctx.ledgerID.uuidString).fetchCount(db)
+    }
+    #expect(countAfterRejection == 0)
+
+    let accepted = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            amountMinor: 80_000,
+            reimbursableMinor: 60_000,
+            splits: [
+                SplitInput(categoryID: env.diningCategory.id, amountMinor: 60_000, reimbursableMinor: 60_000),
+                SplitInput(categoryID: env.shoppingCategory.id, amountMinor: 20_000, reimbursableMinor: 0)
+            ],
+            occurredAtMs: t0 + 1_000,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(accepted.transaction.isSplit == true)
+    #expect(accepted.transaction.reimbursableMinor == 60_000)
+    #expect(accepted.transaction.reimbursementStatus == .pending)
+}
+
+@Test func fetchLedgerTransactionsSubqueryReturnsChildEntitiesAndIsolatesLedgers() throws {
+    let env = try makeTestEnv()
+    let jan: Int64 = 1_704_067_200_000
+    let feb: Int64 = 1_706_745_600_000
+    let mar: Int64 = 1_709_251_200_000
+
+    let primaryExp = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            amountMinor: 30_000,
+            reimbursableMinor: 20_000,
+            splits: [
+                SplitInput(categoryID: env.diningCategory.id, amountMinor: 20_000, reimbursableMinor: 20_000),
+                SplitInput(categoryID: env.shoppingCategory.id, amountMinor: 10_000, reimbursableMinor: 0)
+            ],
+            occurredAtMs: jan,
+            actorID: env.ctx.userID
+        )
+    )
+    let primaryRefund = try env.txRepo.createRefund(
+        CreateRefundInput(
+            parentTransactionID: primaryExp.id,
+            accountID: env.debit.id,
+            amountMinor: 5_000,
+            occurredAtMs: feb,
+            actorID: env.ctx.userID
+        )
+    )
+    let primarySettlement = try env.txRepo.settleReimbursements(
+        SettleReimbursementsInput(
+            ledgerID: env.ctx.ledgerID,
+            accountID: env.debit.id,
+            allocations: [ReimbursementAllocationInput(expenseID: primaryExp.id, settledMinor: 15_000)],
+            occurredAtMs: mar,
+            actorID: env.ctx.userID
+        )
+    )
+
+    // Populate a second ledger with transactions in the exact same time window.
+    let otherLedger = try env.ledgerRepo.createLedger(
+        name: "另一账本",
+        kind: .sharedReserved,
+        ownerID: env.ctx.userID
+    )
+    let otherAccount = try env.accountRepo.createAccount(
+        CreateAccountInput(
+            ledgerID: otherLedger.id,
+            name: "另一账户",
+            type: .debitCard,
+            initialBalanceMinor: 100_000,
+            actorID: env.ctx.userID
+        )
+    )
+    let otherExp = try env.txRepo.createExpense(
+        CreateExpenseInput(
+            ledgerID: otherLedger.id,
+            accountID: otherAccount.id,
+            amountMinor: 12_000,
+            reimbursableMinor: 12_000,
+            occurredAtMs: jan,
+            actorID: env.ctx.userID
+        )
+    )
+    _ = try env.txRepo.createRefund(
+        CreateRefundInput(
+            parentTransactionID: otherExp.id,
+            accountID: otherAccount.id,
+            amountMinor: 2_000,
+            occurredAtMs: feb,
+            actorID: env.ctx.userID
+        )
+    )
+    _ = try env.txRepo.settleReimbursements(
+        SettleReimbursementsInput(
+            ledgerID: otherLedger.id,
+            accountID: otherAccount.id,
+            allocations: [ReimbursementAllocationInput(expenseID: otherExp.id, settledMinor: 10_000)],
+            occurredAtMs: mar,
+            actorID: env.ctx.userID
+        )
+    )
+
+    // Inject corrupted cross-ledger child rows pointing at primaryExp to confirm explicit ledger_id filtering.
+    try env.db.writer.write { db in
+        try TransactionSplit(
+            ledgerID: otherLedger.id,
+            transactionID: primaryExp.id,
+            categoryID: env.diningCategory.id,
+            amountMinor: 1_000,
+            createdBy: env.ctx.userID,
+            updatedBy: env.ctx.userID,
+            createdAt: jan,
+            updatedAt: jan
+        ).insert(db)
+        try Transaction(
+            ledgerID: otherLedger.id,
+            kind: .refund,
+            amountMinor: 1_000,
+            occurredAt: feb,
+            accountID: otherAccount.id,
+            parentTransactionID: primaryExp.id,
+            createdBy: env.ctx.userID,
+            updatedBy: env.ctx.userID,
+            createdAt: feb,
+            updatedAt: feb
+        ).insert(db)
+        try ReimbursementLink(
+            ledgerID: otherLedger.id,
+            settlementTransactionID: primarySettlement.id,
+            expenseTransactionID: primaryExp.id,
+            settledMinor: 1_000,
+            createdBy: env.ctx.userID,
+            updatedBy: env.ctx.userID,
+            createdAt: mar,
+            updatedAt: mar
+        ).insert(db)
+    }
+
+    let janOnly = try env.txRepo.fetchLedgerTransactions(
+        ledgerID: env.ctx.ledgerID,
+        fromMs: jan,
+        toMs: jan + 1_000
+    )
+    #expect(janOnly.count == 1)
+    #expect(janOnly[0].id == primaryExp.id)
+    #expect(janOnly[0].splits.count == 2)
+    #expect(janOnly[0].splits.allSatisfy { $0.ledgerID == env.ctx.ledgerID })
+    #expect(janOnly[0].refunds.map(\.id) == [primaryRefund.id])
+    #expect(janOnly[0].reimbursementLinks.count == 1)
+    #expect(janOnly[0].reimbursementLinks[0].settlementTransactionID == primarySettlement.id)
+    #expect(janOnly[0].reimbursementLinks[0].ledgerID == env.ctx.ledgerID)
+    #expect(janOnly[0].netPaidMinor == 25_000)
+    #expect(janOnly[0].pendingReimbursableMinor == 0)
+
+    let allPrimary = try env.txRepo.fetchLedgerTransactions(
+        ledgerID: env.ctx.ledgerID,
+        fromMs: nil,
+        toMs: nil
+    )
+    #expect(allPrimary.count == 3)
+    #expect(allPrimary.allSatisfy { $0.transaction.ledgerID == env.ctx.ledgerID })
+    let settlementDetail = try #require(allPrimary.first(where: { $0.id == primarySettlement.id }))
+    #expect(settlementDetail.reimbursementLinks.count == 1)
+    #expect(settlementDetail.reimbursementLinks[0].expenseTransactionID == primaryExp.id)
+}

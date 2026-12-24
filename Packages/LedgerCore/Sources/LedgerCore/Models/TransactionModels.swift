@@ -375,6 +375,7 @@ public enum TransactionValidationError: Error, Sendable, Equatable {
     case invalidAmount
     case invalidSplitConfiguration
     case splitSumMismatch(expected: Int64, actual: Int64)
+    case splitReimbursableSumMismatch(expected: Int64, actual: Int64)
     case reimbursableExceedsAmount(amountMinor: Int64, reimbursableMinor: Int64)
     case invalidTransferAccounts
     case receivableAccountNotAllowed(accountID: UUID)

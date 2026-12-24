@@ -76,6 +76,12 @@ public struct TransactionRepository: Sendable {
                         actual: amountSum
                     )
                 }
+                guard input.reimbursableMinor == 0 || input.reimbursableMinor == reimbursableSum else {
+                    throw TransactionValidationError.splitReimbursableSumMismatch(
+                        expected: reimbursableSum,
+                        actual: input.reimbursableMinor
+                    )
+                }
                 resolvedReimbursable = reimbursableSum
                 isSplit = true
             }
@@ -792,37 +798,65 @@ public struct TransactionRepository: Sendable {
                 .fetchAll(db)
             guard !transactions.isEmpty else { return [] }
 
-            let txIDStrings = transactions.map { $0.id.uuidString }
+            let parentIDsSQL = """
+                SELECT id FROM transactions
+                WHERE ledger_id = :ledgerID
+                  AND deleted_at IS NULL
+                  AND (:fromMs IS NULL OR occurred_at >= :fromMs)
+                  AND (:toMs IS NULL OR occurred_at <= :toMs)
+                """
+            let filterArgs: StatementArguments = [
+                "ledgerID": ledgerID.uuidString,
+                "fromMs": fromMs,
+                "toMs": toMs
+            ]
 
-            let splits = try TransactionSplit
-                .filter(txIDStrings.contains(Column("transaction_id")) && Column("deleted_at") == nil)
-                .order(Column("created_at").asc, Column("id").asc)
-                .fetchAll(db)
+            let splits = try TransactionSplit.fetchAll(
+                db,
+                sql: """
+                SELECT * FROM transaction_splits
+                WHERE ledger_id = :ledgerID
+                  AND deleted_at IS NULL
+                  AND transaction_id IN (\(parentIDsSQL))
+                ORDER BY created_at ASC, id ASC
+                """,
+                arguments: filterArgs
+            )
             let splitsByTx = Dictionary(grouping: splits, by: \.transactionID)
 
-            // Fetch all active child refunds regardless of date window so net paid & pending stay exact.
-            let refunds = try Transaction
-                .filter(
-                    txIDStrings.contains(Column("parent_transaction_id"))
-                        && Column("kind") == TransactionKind.refund.rawValue
-                        && Column("deleted_at") == nil
-                )
-                .order(Column("occurred_at").asc, Column("created_at").asc, Column("id").asc)
-                .fetchAll(db)
+            // Fetch all active child refunds regardless of refund date window so net paid & pending stay exact.
+            let refunds = try Transaction.fetchAll(
+                db,
+                sql: """
+                SELECT * FROM transactions
+                WHERE ledger_id = :ledgerID
+                  AND kind = 'refund'
+                  AND deleted_at IS NULL
+                  AND parent_transaction_id IN (\(parentIDsSQL))
+                ORDER BY occurred_at ASC, created_at ASC, id ASC
+                """,
+                arguments: filterArgs
+            )
             var refundsByParent: [UUID: [Transaction]] = [:]
             for refund in refunds {
                 guard let parentID = refund.parentTransactionID else { continue }
                 refundsByParent[parentID, default: []].append(refund)
             }
 
-            let links = try ReimbursementLink
-                .filter(
-                    (txIDStrings.contains(Column("expense_transaction_id"))
-                        || txIDStrings.contains(Column("settlement_transaction_id")))
-                        && Column("deleted_at") == nil
-                )
-                .order(Column("created_at").asc, Column("id").asc)
-                .fetchAll(db)
+            let links = try ReimbursementLink.fetchAll(
+                db,
+                sql: """
+                SELECT * FROM reimbursement_links
+                WHERE ledger_id = :ledgerID
+                  AND deleted_at IS NULL
+                  AND (
+                      expense_transaction_id IN (\(parentIDsSQL))
+                      OR settlement_transaction_id IN (\(parentIDsSQL))
+                  )
+                ORDER BY created_at ASC, id ASC
+                """,
+                arguments: filterArgs
+            )
             var linksByTx: [UUID: [ReimbursementLink]] = [:]
             for link in links {
                 linksByTx[link.expenseTransactionID, default: []].append(link)
