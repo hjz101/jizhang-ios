@@ -213,6 +213,13 @@ struct PendingInboxView: View {
                             .disabled(isBusy)
                         }
                     }
+
+                    if draft.wrappedValue.refundParentID == nil {
+                        Text("退款须手动选择对应原支出后才可确认入账")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                 } else {
                     let availableCategories = item.kind == .income ? incomeCategories : expenseCategories
                     HStack(spacing: 10) {
@@ -398,7 +405,7 @@ struct PendingInboxView: View {
             accountID: matchedAccount,
             counterpartyAccountID: matchedCounterparty,
             categoryID: matchedCategory,
-            refundParentID: item.kind == .refund ? recentExpenses.first?.id : nil,
+            refundParentID: nil,
             merchantText: item.merchant ?? "",
             noteText: item.note ?? ""
         )
@@ -417,7 +424,8 @@ struct PendingInboxView: View {
             }
             return true
         case .refund:
-            return draft.refundParentID != nil
+            guard let parentID = draft.refundParentID else { return false }
+            return recentExpenses.contains(where: { $0.id == parentID })
         case .expense, .income:
             return true
         default:
@@ -472,7 +480,7 @@ struct PendingInboxView: View {
                         existing.categoryID = nil
                     }
                     if let parentID = existing.refundParentID, !validExpenseIDs.contains(parentID) {
-                        existing.refundParentID = recentExpenses.first?.id
+                        existing.refundParentID = nil
                     }
                     nextDrafts[item.id] = existing
                 } else {

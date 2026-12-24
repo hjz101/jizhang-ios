@@ -58,7 +58,13 @@ struct NaturalLanguageEntrySheet: View {
     }
 
     private var canBatchSave: Bool {
-        !isParsing && !isSaving && !selectedDrafts.isEmpty && !accounts.isEmpty
+        let validExpenseIDs = Set(recentExpenses.map(\.id))
+        let hasUnlinkedRefund = selectedDrafts.contains { draft in
+            guard draft.kind == .refund else { return false }
+            guard let parentID = draft.refundParentID else { return true }
+            return !validExpenseIDs.contains(parentID)
+        }
+        return !isParsing && !isSaving && !selectedDrafts.isEmpty && !accounts.isEmpty && !hasUnlinkedRefund
     }
 
     var body: some View {
@@ -247,9 +253,6 @@ struct NaturalLanguageEntrySheet: View {
                         }
                     } else if newKind == .refund {
                         draft.categoryID.wrappedValue = nil
-                        if draft.refundParentID.wrappedValue == nil {
-                            draft.refundParentID.wrappedValue = recentExpenses.first?.id
-                        }
                     }
                 }
             }
@@ -360,6 +363,13 @@ struct NaturalLanguageEntrySheet: View {
                         .pickerStyle(.menu)
                         .disabled(isSaving)
                     }
+                }
+
+                if item.refundParentID == nil {
+                    Text("退款须手动选择对应原支出后才可入账")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
 
@@ -483,7 +493,7 @@ struct NaturalLanguageEntrySheet: View {
                     draftItems[idx].categoryID = nil
                 }
                 if let parentID = draftItems[idx].refundParentID, !validExpenseIDs.contains(parentID) {
-                    draftItems[idx].refundParentID = recentExpenses.first?.id
+                    draftItems[idx].refundParentID = nil
                 }
             }
         } catch {
@@ -541,7 +551,7 @@ struct NaturalLanguageEntrySheet: View {
                     categoryID: item.matchedCategoryID,
                     accountID: defaultAccountID,
                     counterpartyAccountID: supportedKind == .transfer ? secondAccountID : nil,
-                    refundParentID: supportedKind == .refund ? recentExpenses.first?.id : nil,
+                    refundParentID: nil,
                     occurredAt: Date(timeIntervalSince1970: TimeInterval(item.occurredAtMs) / 1000)
                 )
             }

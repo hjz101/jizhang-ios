@@ -72,6 +72,10 @@ struct AutomationSetupView: View {
             runScreenshotOCR(for: newItem)
         }
         .onChange(of: testMode) { _, _ in
+            ocrGeneration = UUID()
+            isRunningOCR = false
+            selectedPhotoItem = nil
+            ocrLines = []
             parsedDraft = nil
             testStatusMessage = nil
             testErrorMessage = nil
