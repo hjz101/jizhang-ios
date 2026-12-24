@@ -14,6 +14,7 @@ struct RecurringRulesView: View {
 
     @State private var busyRuleIDs: Set<UUID> = []
     @State private var editorContext: RecurringRuleEditorContext?
+    @State private var pendingEarlyPostBill: UpcomingRecurringBill?
     @State private var pendingDeleteRule: RecurringRule?
     @State private var statusMessage: String?
     @State private var errorMessage: String?
@@ -109,6 +110,27 @@ struct RecurringRulesView: View {
             }
         }
         .alert(
+            "确认提前入账",
+            isPresented: Binding(
+                get: { pendingEarlyPostBill != nil },
+                set: { if !$0 { pendingEarlyPostBill = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) {
+                pendingEarlyPostBill = nil
+            }
+            Button("确认入账") {
+                if let bill = pendingEarlyPostBill {
+                    postDueRule(bill.rule)
+                }
+                pendingEarlyPostBill = nil
+            }
+        } message: {
+            if let bill = pendingEarlyPostBill {
+                Text("「\(bill.rule.title)」（\(Money.format(bill.rule.amountMinor, currencyCode: bill.rule.currencyCode))）尚未到期，确认后将按 \(Self.formatDate(bill.rule.nextDueAt)) 的日期提前生成交易，并将下次到期日顺延。")
+            }
+        }
+        .alert(
             "确认删除固定账单规则",
             isPresented: Binding(
                 get: { pendingDeleteRule != nil },
@@ -131,6 +153,7 @@ struct RecurringRulesView: View {
         }
         .onChange(of: environment.activeLedgerID) { _, _ in
             editorContext = nil
+            pendingEarlyPostBill = nil
             pendingDeleteRule = nil
             statusMessage = nil
         }
@@ -224,16 +247,21 @@ struct RecurringRulesView: View {
                         .padding(.vertical, 3)
                         .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06)))
                 } else {
+                    let isFuture = bill.daysUntilDue > 0
                     GlassEffectContainer(spacing: 4) {
                         Button {
-                            postDueRule(rule)
+                            if isFuture {
+                                pendingEarlyPostBill = bill
+                            } else {
+                                postDueRule(rule)
+                            }
                         } label: {
                             HStack(spacing: 4) {
                                 if isBusy {
                                     ProgressView()
                                         .controlSize(.mini)
                                 }
-                                Text("立即入账")
+                                Text(isFuture ? "提前入账" : "立即入账")
                                     .font(.caption2.weight(.semibold))
                             }
                             .foregroundStyle(.white)
@@ -284,7 +312,12 @@ struct RecurringRulesView: View {
     private func candidateRow(_ candidate: DetectedSubscriptionCandidate) -> some View {
         let accent = environment.themeAccent.accentColor(for: colorScheme)
         let cadence = candidate.suggestedFrequency.shortCadenceLabel
-        let accountName = accountsByID[candidate.suggestedAccountID]?.name ?? "原账户不可用"
+        let suggestedAccount = accountsByID[candidate.suggestedAccountID]
+        let accountName: String = {
+            guard let suggestedAccount else { return "原账户不可用" }
+            return suggestedAccount.isArchived ? "\(suggestedAccount.name)（已归档）" : suggestedAccount.name
+        }()
+        let amountCurrency = suggestedAccount?.currencyCode ?? currencyCode
 
         return HStack(alignment: .center, spacing: 10) {
             Image(systemName: "sparkles")
@@ -324,7 +357,7 @@ struct RecurringRulesView: View {
             Spacer(minLength: 4)
 
             VStack(alignment: .trailing, spacing: 6) {
-                Text(Money.format(candidate.medianAmountMinor, currencyCode: currencyCode))
+                Text(Money.format(candidate.medianAmountMinor, currencyCode: amountCurrency))
                     .font(.subheadline.weight(.bold))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -793,7 +826,7 @@ private struct RecurringRuleEditorSheet: View {
             _nextDueDate = State(initialValue: Date(timeIntervalSince1970: TimeInterval(candidate.estimatedNextDueAt) / 1000.0))
             let accountID = eligibleIDs.contains(candidate.suggestedAccountID)
                 ? candidate.suggestedAccountID
-                : eligibleAccounts.first?.id
+                : nil
             _selectedAccountID = State(initialValue: accountID)
             _selectedCounterpartyAccountID = State(initialValue: nil)
             let categoryID = candidate.suggestedCategoryID.flatMap { expenseCategoryIDs.contains($0) ? $0 : nil }
@@ -941,7 +974,9 @@ private struct RecurringRuleEditorSheet: View {
                 } header: {
                     Text(kind == .transfer ? "账户流转" : "账户与分类")
                 } footer: {
-                    if context.existingRule != nil && selectedAccountID == nil {
+                    if case .createFromCandidate = context, selectedAccountID == nil {
+                        Text("原识别账户已归档或不可用，请重新选择一个可用账户并核对币种与金额。")
+                    } else if context.existingRule != nil && selectedAccountID == nil {
                         Text("原关联账户已归档或不可用，请重新选择一个可用账户。")
                     }
                 }
