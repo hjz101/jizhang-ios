@@ -74,7 +74,7 @@ struct QuickAddTransactionIntent: AppIntent {
         let dialogText = try AutomationIntentExecutor.process(
             draft: draft,
             shouldSaveDirectly: { matchedAccountID in
-                saveDirectly && matchedAccountID != nil
+                saveDirectly && draft.confidence >= 85 && matchedAccountID != nil
             }
         )
         return .result(dialog: IntentDialog(stringLiteral: dialogText))
@@ -277,6 +277,7 @@ private enum AutomationIntentExecutor {
             )
         }
 
+        AppEnvironment.recordExternalMutation(userDefaults: defaults)
         NotificationCenter.default.post(name: .jizhangExternalDataDidChange, object: nil)
 
         let label = trimmedNonEmpty(draft.merchant) ?? fallbackLabel(for: draft.kind)
@@ -301,16 +302,25 @@ private enum AutomationIntentExecutor {
         ruleDefaultAccountID: UUID?,
         in accounts: [Account]
     ) -> Account? {
-        if let last4 = trimmedNonEmpty(cardLast4),
-           let byLast4 = accounts.first(where: { $0.name.contains(last4) }) {
-            return byLast4
+        if let last4 = trimmedNonEmpty(cardLast4) {
+            let matches = accounts.filter { $0.name.contains(last4) }
+            // Never fall through to a looser hint when an explicit card last-4 does not uniquely match.
+            return matches.count == 1 ? matches[0] : nil
         }
-        if let hint = trimmedNonEmpty(accountHint),
-           let byHint = accounts.first(where: {
-               $0.name.localizedCaseInsensitiveContains(hint)
-                   || hint.localizedCaseInsensitiveContains($0.name)
-           }) {
-            return byHint
+        if let hint = trimmedNonEmpty(accountHint) {
+            let exactMatches = accounts.filter {
+                $0.name.compare(hint, options: .caseInsensitive) == .orderedSame
+            }
+            if exactMatches.count == 1 {
+                return exactMatches[0]
+            }
+            if exactMatches.count > 1 {
+                return nil
+            }
+            let containsMatches = accounts.filter {
+                $0.name.localizedCaseInsensitiveContains(hint)
+            }
+            return containsMatches.count == 1 ? containsMatches[0] : nil
         }
         if let ruleDefaultAccountID,
            let byRule = accounts.first(where: { $0.id == ruleDefaultAccountID }) {

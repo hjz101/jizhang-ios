@@ -18,6 +18,8 @@ public struct VisionOCRService: Sendable {
     private struct RecognizedFragment {
         let text: String
         let midY: CGFloat
+        let minY: CGFloat
+        let maxY: CGFloat
         let minX: CGFloat
         let height: CGFloat
     }
@@ -55,6 +57,8 @@ public struct VisionOCRService: Sendable {
                 return RecognizedFragment(
                     text: trimmed,
                     midY: box.midY,
+                    minY: box.minY,
+                    maxY: box.maxY,
                     minX: box.minX,
                     height: box.height
                 )
@@ -89,8 +93,13 @@ public struct VisionOCRService: Sendable {
         var rows: [[RecognizedFragment]] = []
         for fragment in sorted {
             if let anchor = rows.last?.first {
-                let tolerance = min(max(max(fragment.height, anchor.height) * 0.5, 0.008), 0.03)
-                if abs(fragment.midY - anchor.midY) <= tolerance {
+                let minHeight = min(fragment.height, anchor.height)
+                let overlap = min(fragment.maxY, anchor.maxY) - max(fragment.minY, anchor.minY)
+                let sameRow = minHeight > 0 && (
+                    overlap / minHeight >= 0.4
+                        || abs(fragment.midY - anchor.midY) <= minHeight * 0.5
+                )
+                if sameRow {
                     rows[rows.count - 1].append(fragment)
                     continue
                 }

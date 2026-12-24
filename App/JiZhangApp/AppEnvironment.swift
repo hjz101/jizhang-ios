@@ -197,6 +197,16 @@ final class AppEnvironment {
         try secretStore.deleteAPIKey()
     }
 
+    nonisolated static func recordExternalMutation(
+        atMs timestampMs: Int64 = Int64((Date().timeIntervalSince1970 * 1000).rounded()),
+        userDefaults: UserDefaults = .standard
+    ) {
+        let stored = userDefaults.object(forKey: Keys.lastMutationAtMs) as? Int64
+            ?? (userDefaults.object(forKey: Keys.lastMutationAtMs) as? NSNumber)?.int64Value
+            ?? 0
+        userDefaults.set(max(stored, timestampMs), forKey: Keys.lastMutationAtMs)
+    }
+
     func notifyMutation() {
         refreshToken &+= 1
         let nowMs = Int64((Date().timeIntervalSince1970 * 1000).rounded())
