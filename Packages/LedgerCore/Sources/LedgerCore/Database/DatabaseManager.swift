@@ -819,6 +819,14 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        migrator.registerMigration("v4_recurring_anchor_day") { db in
+            try db.execute(sql: """
+                ALTER TABLE recurring_rules
+                ADD COLUMN anchor_day INTEGER NULL
+                CHECK (anchor_day IS NULL OR anchor_day BETWEEN 1 AND 31);
+                """)
+        }
+
         return migrator
     }
 }

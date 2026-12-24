@@ -25,14 +25,14 @@ private func utcCalendar() -> Calendar {
     return calendar
 }
 
-private func utcDate(year: Int, month: Int, day: Int, hour: Int = 9, minute: Int = 0) -> Date {
+private func utcDate(year: Int, month: Int, day: Int, hour: Int = 9, minute: Int = 0, second: Int = 0) -> Date {
     utcCalendar().date(
-        from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute)
+        from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
     )!
 }
 
-private func utcMs(year: Int, month: Int, day: Int, hour: Int = 9, minute: Int = 0) -> Int64 {
-    Int64((utcDate(year: year, month: month, day: day, hour: hour, minute: minute).timeIntervalSince1970 * 1000).rounded())
+private func utcMs(year: Int, month: Int, day: Int, hour: Int = 9, minute: Int = 0, second: Int = 0) -> Int64 {
+    Int64((utcDate(year: year, month: month, day: day, hour: hour, minute: minute, second: second).timeIntervalSince1970 * 1000).rounded())
 }
 
 private func makeRecurringTestEnv() throws -> RecurringTestEnv {
@@ -361,7 +361,7 @@ func postDueRuleAdvancesMonthEndAndLeapYearCleanly() throws {
             kind: .expense,
             frequency: .monthly,
             intervalCount: 1,
-            nextDueAt: utcMs(year: 2026, month: 1, day: 31),
+            nextDueAt: utcMs(year: 2026, month: 1, day: 31, hour: 9, minute: 30, second: 15),
             amountMinor: 450_000,
             accountID: env.debitCard.id,
             categoryID: env.housingCategory.id,
@@ -369,12 +369,37 @@ func postDueRuleAdvancesMonthEndAndLeapYearCleanly() throws {
             actorID: env.ctx.userID
         )
     )
+    #expect(nonLeapRule.anchorDay == 31)
     let nonLeapResult = try env.recurringRepo.postDueRule(id: nonLeapRule.id, actorID: env.ctx.userID)
     #expect(nonLeapResult.transaction.kind == .expense)
     #expect(nonLeapResult.transaction.amountMinor == 450_000)
-    #expect(nonLeapResult.transaction.occurredAt == utcMs(year: 2026, month: 1, day: 31))
-    #expect(nonLeapResult.updatedRule.nextDueAt == utcMs(year: 2026, month: 2, day: 28))
+    #expect(nonLeapResult.transaction.occurredAt == utcMs(year: 2026, month: 1, day: 31, hour: 9, minute: 30, second: 15))
+    #expect(nonLeapResult.updatedRule.nextDueAt == utcMs(year: 2026, month: 2, day: 28, hour: 9, minute: 30, second: 15))
+    #expect(nonLeapResult.updatedRule.anchorDay == 31)
     #expect(nonLeapResult.updatedRule.syncVersion == 1)
+
+    // Editing title without changing nextDueAt or frequency preserves anchorDay = 31.
+    let renamedNonLeap = try env.recurringRepo.updateRule(
+        UpdateRecurringRuleInput(
+            id: nonLeapRule.id,
+            title: "月末房租（主卧）",
+            kind: .expense,
+            frequency: .monthly,
+            intervalCount: 1,
+            nextDueAt: nonLeapResult.updatedRule.nextDueAt,
+            amountMinor: 450_000,
+            accountID: env.debitCard.id,
+            categoryID: env.housingCategory.id,
+            note: "一居室",
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(renamedNonLeap.anchorDay == 31)
+
+    let nonLeapPost2 = try env.recurringRepo.postDueRule(id: nonLeapRule.id, actorID: env.ctx.userID)
+    #expect(nonLeapPost2.updatedRule.nextDueAt == utcMs(year: 2026, month: 3, day: 31, hour: 9, minute: 30, second: 15))
+    let nonLeapPost3 = try env.recurringRepo.postDueRule(id: nonLeapRule.id, actorID: env.ctx.userID)
+    #expect(nonLeapPost3.updatedRule.nextDueAt == utcMs(year: 2026, month: 4, day: 30, hour: 9, minute: 30, second: 15))
 
     let leapRule = try env.recurringRepo.createRule(
         CreateRecurringRuleInput(
@@ -389,8 +414,34 @@ func postDueRuleAdvancesMonthEndAndLeapYearCleanly() throws {
             actorID: env.ctx.userID
         )
     )
+    #expect(leapRule.anchorDay == 31)
     let leapResult = try env.recurringRepo.postDueRule(id: leapRule.id, actorID: env.ctx.userID)
     #expect(leapResult.updatedRule.nextDueAt == utcMs(year: 2024, month: 2, day: 29))
+    let leapPost2 = try env.recurringRepo.postDueRule(id: leapRule.id, actorID: env.ctx.userID)
+    #expect(leapPost2.updatedRule.nextDueAt == utcMs(year: 2024, month: 3, day: 31))
+
+    let yearlyLeapRule = try env.recurringRepo.createRule(
+        CreateRecurringRuleInput(
+            ledgerID: env.ctx.ledgerID,
+            title: "闰日年费",
+            kind: .expense,
+            frequency: .yearly,
+            intervalCount: 1,
+            nextDueAt: utcMs(year: 2024, month: 2, day: 29, hour: 12, minute: 15, second: 45),
+            amountMinor: 10_000,
+            accountID: env.debitCard.id,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(yearlyLeapRule.anchorDay == 29)
+    let y1 = try env.recurringRepo.postDueRule(id: yearlyLeapRule.id, actorID: env.ctx.userID)
+    #expect(y1.updatedRule.nextDueAt == utcMs(year: 2025, month: 2, day: 28, hour: 12, minute: 15, second: 45))
+    let y2 = try env.recurringRepo.postDueRule(id: yearlyLeapRule.id, actorID: env.ctx.userID)
+    #expect(y2.updatedRule.nextDueAt == utcMs(year: 2026, month: 2, day: 28, hour: 12, minute: 15, second: 45))
+    let y3 = try env.recurringRepo.postDueRule(id: yearlyLeapRule.id, actorID: env.ctx.userID)
+    #expect(y3.updatedRule.nextDueAt == utcMs(year: 2027, month: 2, day: 28, hour: 12, minute: 15, second: 45))
+    let y4 = try env.recurringRepo.postDueRule(id: yearlyLeapRule.id, actorID: env.ctx.userID)
+    #expect(y4.updatedRule.nextDueAt == utcMs(year: 2028, month: 2, day: 29, hour: 12, minute: 15, second: 45))
 
     let incomeRule = try env.recurringRepo.createRule(
         CreateRecurringRuleInput(
@@ -405,6 +456,7 @@ func postDueRuleAdvancesMonthEndAndLeapYearCleanly() throws {
             actorID: env.ctx.userID
         )
     )
+    #expect(incomeRule.anchorDay == 5)
     let incomeResult = try env.recurringRepo.postDueRule(id: incomeRule.id, actorID: env.ctx.userID)
     #expect(incomeResult.transaction.kind == .income)
     #expect(incomeResult.updatedRule.nextDueAt == utcMs(year: 2026, month: 4, day: 5))
@@ -422,24 +474,66 @@ func postDueRuleAdvancesMonthEndAndLeapYearCleanly() throws {
             actorID: env.ctx.userID
         )
     )
+    #expect(transferRule.anchorDay == nil)
     let transferResult = try env.recurringRepo.postDueRule(id: transferRule.id, actorID: env.ctx.userID)
     #expect(transferResult.transaction.kind == .transfer)
     #expect(transferResult.transaction.counterpartyAccountID == env.savingsCard.id)
     #expect(transferResult.updatedRule.nextDueAt == utcMs(year: 2026, month: 4, day: 8))
 
-    // Balances reflect expense (-450_000 - 2_100), income (+100_000), transfer (-50_000 / +50_000)
+    // Balances reflect 3x non-leap rent, 2x leap sub, 4x yearly leap fee, 1x income, 1x transfer
     let snapshots = try env.accountRepo.listAccountBalances(ledgerID: env.ctx.ledgerID)
     let debitBalance = snapshots.first { $0.account.id == env.debitCard.id }!.balanceMinor
     let savingsBalance = snapshots.first { $0.account.id == env.savingsCard.id }!.balanceMinor
-    #expect(debitBalance == 1_000_000 - 450_000 - 2_100 + 100_000 - 50_000)
+    #expect(debitBalance == 1_000_000 - (450_000 * 3) - (2_100 * 2) - (10_000 * 4) + 100_000 - 50_000)
     #expect(savingsBalance == 500_000 + 50_000)
 
     // Both transaction insert and recurring_rule update outbox entries exist
     let txOutbox = try fetchOutboxRows(db: env.db, entityType: "transaction")
-    #expect(txOutbox.count == 4)
+    #expect(txOutbox.count == 11)
     let ruleOutbox = try fetchOutboxRows(db: env.db, entityType: "recurring_rule")
     let updatedNonLeapOutbox = ruleOutbox.last { $0.entityID == nonLeapRule.id.uuidString && $0.operation == "update" }!
-    #expect(try decodeRule(updatedNonLeapOutbox.payloadJSON) == nonLeapResult.updatedRule)
+    #expect(try decodeRule(updatedNonLeapOutbox.payloadJSON) == nonLeapPost3.updatedRule)
+
+    // Backward-compatible decoding when legacy JSON omits anchor_day
+    var legacyDict = try #require(
+        JSONSerialization.jsonObject(with: Data(updatedNonLeapOutbox.payloadJSON.utf8)) as? [String: Any]
+    )
+    legacyDict.removeValue(forKey: "anchor_day")
+    let legacyData = try JSONSerialization.data(withJSONObject: legacyDict)
+    let decodedLegacy = try JSONDecoder().decode(RecurringRule.self, from: legacyData)
+    #expect(decodedLegacy.anchorDay == nil)
+
+    // Changing nextDueAt recomputes anchorDay; switching to .weekly clears anchorDay to nil
+    let movedRule = try env.recurringRepo.updateRule(
+        UpdateRecurringRuleInput(
+            id: nonLeapRule.id,
+            title: "月末房租（主卧）",
+            kind: .expense,
+            frequency: .monthly,
+            intervalCount: 1,
+            nextDueAt: utcMs(year: 2026, month: 5, day: 15),
+            amountMinor: 450_000,
+            accountID: env.debitCard.id,
+            categoryID: env.housingCategory.id,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(movedRule.anchorDay == 15)
+    let weeklyRule = try env.recurringRepo.updateRule(
+        UpdateRecurringRuleInput(
+            id: nonLeapRule.id,
+            title: "月末房租（主卧）",
+            kind: .expense,
+            frequency: .weekly,
+            intervalCount: 1,
+            nextDueAt: utcMs(year: 2026, month: 5, day: 15),
+            amountMinor: 450_000,
+            accountID: env.debitCard.id,
+            categoryID: env.housingCategory.id,
+            actorID: env.ctx.userID
+        )
+    )
+    #expect(weeklyRule.anchorDay == nil)
 
     // Salary credit cannot be auto-posted
     let salaryRule = try env.recurringRepo.createRule(

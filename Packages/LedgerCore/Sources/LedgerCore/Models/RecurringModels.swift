@@ -29,6 +29,7 @@ public struct RecurringRule: Codable, FetchableRecord, PersistableRecord, Sendab
     public var frequency: RecurringFrequency
     public var intervalCount: Int
     public var nextDueAt: Int64
+    public var anchorDay: Int?
     public var amountMinor: Int64
     public var currencyCode: String
     public var accountID: UUID
@@ -52,6 +53,7 @@ public struct RecurringRule: Codable, FetchableRecord, PersistableRecord, Sendab
         frequency: RecurringFrequency,
         intervalCount: Int = 1,
         nextDueAt: Int64,
+        anchorDay: Int? = nil,
         amountMinor: Int64,
         currencyCode: String = "CNY",
         accountID: UUID,
@@ -74,6 +76,7 @@ public struct RecurringRule: Codable, FetchableRecord, PersistableRecord, Sendab
         self.frequency = frequency
         self.intervalCount = intervalCount
         self.nextDueAt = nextDueAt
+        self.anchorDay = anchorDay
         self.amountMinor = amountMinor
         self.currencyCode = currencyCode
         self.accountID = accountID
@@ -98,6 +101,7 @@ public struct RecurringRule: Codable, FetchableRecord, PersistableRecord, Sendab
         case frequency
         case intervalCount = "interval_count"
         case nextDueAt = "next_due_at"
+        case anchorDay = "anchor_day"
         case amountMinor = "amount_minor"
         case currencyCode = "currency_code"
         case accountID = "account_id"

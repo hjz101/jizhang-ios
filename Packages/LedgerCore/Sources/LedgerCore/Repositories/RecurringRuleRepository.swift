@@ -68,6 +68,7 @@ public struct RecurringRuleRepository: Sendable {
                 frequency: input.frequency,
                 intervalCount: input.intervalCount,
                 nextDueAt: input.nextDueAt,
+                anchorDay: anchorDay(for: input.nextDueAt, frequency: input.frequency),
                 amountMinor: input.amountMinor,
                 currencyCode: account.currencyCode,
                 accountID: account.id,
@@ -125,11 +126,20 @@ public struct RecurringRuleRepository: Sendable {
             )
 
             let nowMs = currentTimestampMs()
+            let updatedAnchorDay: Int?
+            if input.frequency == .daily || input.frequency == .weekly {
+                updatedAnchorDay = nil
+            } else if input.nextDueAt != rule.nextDueAt || input.frequency != rule.frequency || rule.anchorDay == nil {
+                updatedAnchorDay = anchorDay(for: input.nextDueAt, frequency: input.frequency)
+            } else {
+                updatedAnchorDay = rule.anchorDay
+            }
             rule.title = trimmedTitle
             rule.kind = input.kind
             rule.frequency = input.frequency
             rule.intervalCount = input.intervalCount
             rule.nextDueAt = input.nextDueAt
+            rule.anchorDay = updatedAnchorDay
             rule.amountMinor = input.amountMinor
             rule.currencyCode = account.currencyCode
             rule.accountID = account.id
@@ -333,7 +343,8 @@ public struct RecurringRuleRepository: Sendable {
             let nextDueMs = try advanceDueDate(
                 fromMs: rule.nextDueAt,
                 frequency: rule.frequency,
-                intervalCount: rule.intervalCount
+                intervalCount: rule.intervalCount,
+                anchorDay: rule.anchorDay
             )
             let nowMs = currentTimestampMs()
             rule.nextDueAt = nextDueMs
@@ -461,7 +472,8 @@ public struct RecurringRuleRepository: Sendable {
             let estimatedNextDueAt = try advanceDueDate(
                 fromMs: latest.occurredAt,
                 frequency: suggestedFrequency,
-                intervalCount: 1
+                intervalCount: 1,
+                anchorDay: nil
             )
             let suggestedCategoryID = group.last(where: { $0.categoryID != nil })?.categoryID
 
@@ -626,10 +638,21 @@ public struct RecurringRuleRepository: Sendable {
         }
     }
 
+    private func anchorDay(for timestampMs: Int64, frequency: RecurringFrequency) -> Int? {
+        switch frequency {
+        case .monthly, .yearly:
+            let date = Date(timeIntervalSince1970: Double(timestampMs) / 1000)
+            return calendar.component(.day, from: date)
+        case .daily, .weekly:
+            return nil
+        }
+    }
+
     private func advanceDueDate(
         fromMs: Int64,
         frequency: RecurringFrequency,
-        intervalCount: Int
+        intervalCount: Int,
+        anchorDay: Int?
     ) throws -> Int64 {
         guard intervalCount >= 1 else {
             throw RecurringRepositoryError.invalidIntervalCount
@@ -645,10 +668,34 @@ public struct RecurringRuleRepository: Sendable {
                 throw RecurringRepositoryError.invalidCalendarCalculation
             }
             nextDate = calendar.date(byAdding: .day, value: days, to: baseDate)
-        case .monthly:
-            nextDate = calendar.date(byAdding: .month, value: intervalCount, to: baseDate)
-        case .yearly:
-            nextDate = calendar.date(byAdding: .year, value: intervalCount, to: baseDate)
+        case .monthly, .yearly:
+            let comps = calendar.dateComponents(
+                [.year, .month, .day, .hour, .minute, .second, .nanosecond],
+                from: baseDate
+            )
+            guard let baseYear = comps.year, let baseMonth = comps.month, let baseDay = comps.day else {
+                throw RecurringRepositoryError.invalidCalendarCalculation
+            }
+            let targetDay = anchorDay ?? baseDay
+            guard let baseMonthStart = calendar.date(from: DateComponents(year: baseYear, month: baseMonth, day: 1)),
+                  let targetMonthStart = calendar.date(
+                      byAdding: frequency == .monthly ? .month : .year,
+                      value: intervalCount,
+                      to: baseMonthStart
+                  ),
+                  let dayRange = calendar.range(of: .day, in: .month, for: targetMonthStart) else {
+                throw RecurringRepositoryError.invalidCalendarCalculation
+            }
+            let targetYearMonth = calendar.dateComponents([.year, .month], from: targetMonthStart)
+            var nextComps = DateComponents()
+            nextComps.year = targetYearMonth.year
+            nextComps.month = targetYearMonth.month
+            nextComps.day = min(max(1, targetDay), dayRange.upperBound - 1)
+            nextComps.hour = comps.hour
+            nextComps.minute = comps.minute
+            nextComps.second = comps.second
+            nextComps.nanosecond = comps.nanosecond
+            nextDate = calendar.date(from: nextComps)
         }
         guard let nextDate else {
             throw RecurringRepositoryError.invalidCalendarCalculation
