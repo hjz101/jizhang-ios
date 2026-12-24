@@ -33,6 +33,7 @@ final class ExternalBackupCoordinator {
         static let folderBookmark = "jizhang.backup.folderBookmark"
         static let folderName = "jizhang.backup.folderName"
         static let lastBackupAtMs = "jizhang.backup.lastBackupAtMs"
+        static let currentFolderNeedsBackup = "jizhang.backup.currentFolderNeedsBackup"
     }
 
     private struct BackupExecutionResult: Sendable {
@@ -48,9 +49,12 @@ final class ExternalBackupCoordinator {
     private let userDefaults: UserDefaults
 
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var bindingGeneration: Int = 0
+    private var activeBackupID: UUID?
 
     private(set) var hasBoundFolder: Bool
     private(set) var boundFolderName: String?
+    private(set) var currentFolderNeedsBackup: Bool
     private(set) var isBookmarkStale: Bool = false
     private(set) var lastBackupAtMs: Int64?
     private(set) var lastBackupError: String?
@@ -72,8 +76,12 @@ final class ExternalBackupCoordinator {
 
     init(userDefaults: UserDefaults = .standard, lastKnownMutationAtMs: Int64 = 0) {
         self.userDefaults = userDefaults
-        self.hasBoundFolder = userDefaults.data(forKey: Keys.folderBookmark) != nil
+        let bound = userDefaults.data(forKey: Keys.folderBookmark) != nil
+        self.hasBoundFolder = bound
         self.boundFolderName = userDefaults.string(forKey: Keys.folderName)
+        self.currentFolderNeedsBackup = bound
+            ? userDefaults.bool(forKey: Keys.currentFolderNeedsBackup)
+            : false
         let storedLastBackup = userDefaults.object(forKey: Keys.lastBackupAtMs) as? Int64
             ?? (userDefaults.object(forKey: Keys.lastBackupAtMs) as? NSNumber)?.int64Value
         self.lastBackupAtMs = storedLastBackup
@@ -107,9 +115,12 @@ final class ExternalBackupCoordinator {
 
         userDefaults.set(bookmark, forKey: Keys.folderBookmark)
         userDefaults.set(displayName, forKey: Keys.folderName)
+        userDefaults.set(true, forKey: Keys.currentFolderNeedsBackup)
 
+        bindingGeneration &+= 1
         hasBoundFolder = true
         boundFolderName = displayName
+        currentFolderNeedsBackup = true
         isBookmarkStale = false
         lastBackupError = nil
     }
@@ -117,22 +128,31 @@ final class ExternalBackupCoordinator {
     func clearBoundFolder() {
         userDefaults.removeObject(forKey: Keys.folderBookmark)
         userDefaults.removeObject(forKey: Keys.folderName)
+        userDefaults.removeObject(forKey: Keys.lastBackupAtMs)
+        userDefaults.set(false, forKey: Keys.currentFolderNeedsBackup)
 
+        bindingGeneration &+= 1
         hasBoundFolder = false
         boundFolderName = nil
+        currentFolderNeedsBackup = false
+        lastBackupAtMs = nil
         isBookmarkStale = false
         lastBackupError = nil
     }
 
     func performBackupIfNeeded(db: DatabaseManager, lastMutationAtMs: Int64) {
         recordMutation(atMs: lastMutationAtMs)
+        let needsBackup = currentFolderNeedsBackup ||
+            (lastMutationAtMs > 0 && lastMutationAtMs > (lastBackupAtMs ?? 0))
         guard !isBackingUp,
               let bookmarkData = userDefaults.data(forKey: Keys.folderBookmark),
-              lastMutationAtMs > 0,
-              lastMutationAtMs > (lastBackupAtMs ?? 0) else {
+              needsBackup else {
             return
         }
 
+        let generation = bindingGeneration
+        let taskID = UUID()
+        activeBackupID = taskID
         isBackingUp = true
         lastBackupError = nil
 
@@ -150,8 +170,12 @@ final class ExternalBackupCoordinator {
                 keepNewest: Self.maxRetainedSnapshots
             )
             await MainActor.run {
-                if let self {
-                    self.apply(result)
+                guard let self else { return }
+                if generation == self.bindingGeneration {
+                    self.apply(result, expectedGeneration: generation)
+                }
+                if self.activeBackupID == taskID {
+                    self.activeBackupID = nil
                     self.isBackingUp = false
                     self.endBackgroundTaskIfNeeded()
                 }
@@ -175,6 +199,7 @@ final class ExternalBackupCoordinator {
             throw ExternalBackupError.noBoundFolder
         }
 
+        let generation = bindingGeneration
         isBackingUp = true
         defer { isBackingUp = false }
 
@@ -183,7 +208,7 @@ final class ExternalBackupCoordinator {
             db: db,
             keepNewest: Self.maxRetainedSnapshots
         )
-        apply(result)
+        apply(result, expectedGeneration: generation)
 
         if let errorMessage = result.errorMessage {
             throw ExternalBackupError.bookmarkAccessFailed(errorMessage)
@@ -194,13 +219,16 @@ final class ExternalBackupCoordinator {
         return bundleURL
     }
 
-    private func apply(_ result: BackupExecutionResult) {
+    private func apply(_ result: BackupExecutionResult, expectedGeneration: Int) {
+        guard expectedGeneration == bindingGeneration else { return }
         if let refreshedBookmark = result.refreshedBookmark {
             userDefaults.set(refreshedBookmark, forKey: Keys.folderBookmark)
         }
         if let backupTimestampMs = result.backupTimestampMs {
             lastBackupAtMs = backupTimestampMs
             userDefaults.set(backupTimestampMs, forKey: Keys.lastBackupAtMs)
+            currentFolderNeedsBackup = false
+            userDefaults.set(false, forKey: Keys.currentFolderNeedsBackup)
         }
         isBookmarkStale = result.isStale
         lastBackupError = result.errorMessage
@@ -254,6 +282,7 @@ final class ExternalBackupCoordinator {
         var coordinationError: NSError?
         var createdBundleURL: URL?
         var snapshotSucceeded = false
+        var accessRevoked = false
         var actionError: Error?
 
         NSFileCoordinator().coordinate(
@@ -261,6 +290,26 @@ final class ExternalBackupCoordinator {
             options: .forMerging,
             error: &coordinationError
         ) { coordinatedURL in
+            let fm = FileManager.default
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: coordinatedURL.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else {
+                accessRevoked = true
+                actionError = ExternalBackupError.bookmarkAccessFailed("备份文件夹不存在或已被移动。")
+                return
+            }
+
+            // Probe actual create/rename permission before BackupService wraps I/O errors as BackupError.ioFailure.
+            let probeURL = coordinatedURL.appendingPathComponent(".jizhang-write-probe-\(UUID().uuidString)")
+            do {
+                try Data().write(to: probeURL, options: .atomic)
+                try? fm.removeItem(at: probeURL)
+            } catch {
+                accessRevoked = isAccessOrMissingError(error as NSError)
+                actionError = error
+                return
+            }
+
             do {
                 let bundleURL = try BackupService.createSnapshot(
                     db: db,
@@ -275,14 +324,9 @@ final class ExternalBackupCoordinator {
         }
 
         if let error = coordinationError ?? actionError {
-            // Preserve access-failure signal so the UI prompts re-binding if permission was revoked.
-            let nsError = error as NSError
-            let accessRevoked = nsError.domain == NSCocoaErrorDomain && (
-                nsError.code == NSFileReadNoPermissionError ||
-                nsError.code == NSFileWriteNoPermissionError ||
-                nsError.code == NSFileNoSuchFileError ||
-                nsError.code == NSFileReadNoSuchFileError
-            )
+            if let coordinationError, isAccessOrMissingError(coordinationError) {
+                accessRevoked = true
+            }
             return BackupExecutionResult(
                 bundleURL: createdBundleURL,
                 backupTimestampMs: snapshotSucceeded ? snapshotStartedAtMs : nil,
@@ -299,6 +343,29 @@ final class ExternalBackupCoordinator {
             isStale: remainingStale,
             errorMessage: nil
         )
+    }
+
+    nonisolated private static func isAccessOrMissingError(_ error: NSError) -> Bool {
+        if error.domain == NSCocoaErrorDomain {
+            if error.code == NSFileReadNoPermissionError ||
+                error.code == NSFileWriteNoPermissionError ||
+                error.code == NSFileNoSuchFileError ||
+                error.code == NSFileReadNoSuchFileError ||
+                error.code == NSFileWriteVolumeReadOnlyError {
+                return true
+            }
+        } else if error.domain == NSPOSIXErrorDomain {
+            if error.code == Int(EACCES) ||
+                error.code == Int(EPERM) ||
+                error.code == Int(ENOENT) ||
+                error.code == Int(EROFS) {
+                return true
+            }
+        }
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isAccessOrMissingError(underlying)
+        }
+        return false
     }
 
     nonisolated private static func currentTimestampMs() -> Int64 {
