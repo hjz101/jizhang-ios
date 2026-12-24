@@ -181,10 +181,12 @@ public protocol HTTPTransport: Sendable {
 }
 
 public struct URLSessionHTTPTransport: HTTPTransport {
-    private let session: URLSession
+    private static let defaultSession = makeDefaultSession()
 
-    public init(session: URLSession = .shared) {
-        self.session = session
+    let session: URLSession
+
+    public init(session: URLSession? = nil) {
+        self.session = session ?? Self.defaultSession
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -193,6 +195,30 @@ public struct URLSessionHTTPTransport: HTTPTransport {
             throw URLError(.badServerResponse)
         }
         return (data, httpResponse)
+    }
+
+    static func makeDefaultSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = 20
+        configuration.httpShouldSetCookies = false
+        return URLSession(
+            configuration: configuration,
+            delegate: NoRedirectDelegate(),
+            delegateQueue: nil
+        )
+    }
+
+    final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            // Never follow redirects so Authorization headers cannot leak to HTTP or disallowed hosts.
+            completionHandler(nil)
+        }
     }
 }
 

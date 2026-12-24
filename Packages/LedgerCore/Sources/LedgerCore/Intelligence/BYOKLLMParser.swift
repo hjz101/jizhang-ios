@@ -62,8 +62,9 @@ public struct BYOKLLMParser: Sendable {
         }
 
         let apiKey = rawKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let isLoopback = Self.isLoopbackHost(endpointURL.host ?? "")
-        if apiKey.isEmpty && !isLoopback {
+        let host = endpointURL.host ?? ""
+        let isLocalOrLAN = Self.isLoopbackHost(host) || Self.isPrivateLANHost(host)
+        if apiKey.isEmpty && !isLocalOrLAN {
             return nil
         }
 
@@ -157,7 +158,7 @@ public struct BYOKLLMParser: Sendable {
     private static func isPrivateLANHost(_ rawHost: String) -> Bool {
         let host = rawHost.lowercased()
         if host.hasSuffix(".local") {
-            return true
+            return host.count > ".local".count && !host.hasPrefix(".")
         }
         let octets = host.split(separator: ".", omittingEmptySubsequences: false)
         guard octets.count == 4 else { return false }
@@ -165,6 +166,7 @@ public struct BYOKLLMParser: Sendable {
         values.reserveCapacity(4)
         for octet in octets {
             guard !octet.isEmpty,
+                  octet.count == 1 || !octet.hasPrefix("0"),
                   octet.allSatisfy({ $0.isASCII && $0.isNumber }),
                   let value = Int(octet),
                   (0...255).contains(value) else {

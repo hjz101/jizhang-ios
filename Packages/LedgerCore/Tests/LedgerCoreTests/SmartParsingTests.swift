@@ -380,8 +380,16 @@ private func makeSmartTestEnv() throws -> SmartTestEnv {
     #expect(await publicHTTPParser.parse("咖啡25") == nil)
     #expect(httpMock.requestCount == 0)
 
-    // Spoofed localhost / private IP hostnames rejected
-    for badURL in ["http://localhost.evil.com/v1", "http://10.evil.com/v1", "http://192.168.1.999/v1"] {
+    // Spoofed localhost / private IP / octal-ambiguous / bare .local hostnames rejected
+    for badURL in [
+        "http://localhost.evil.com/v1",
+        "http://10.evil.com/v1",
+        "http://192.168.1.999/v1",
+        "http://010.0.0.1/v1",
+        "http://192.168.01.1/v1",
+        "http://172.016.0.1/v1",
+        "http://.local/v1"
+    ] {
         let badParser = BYOKLLMParser(
             configuration: BYOKConfiguration(isEnabled: true, baseURL: badURL, model: "llama3"),
             secretStore: MockSecretStore(initialKey: "sk-123"),
@@ -400,29 +408,22 @@ private func makeSmartTestEnv() throws -> SmartTestEnv {
     #expect(await noKeyHTTPS.parse("咖啡25") == nil)
     #expect(httpMock.requestCount == 0)
 
-    // Private LAN without key makes 0 HTTP calls
-    let noKeyLAN = BYOKLLMParser(
-        configuration: BYOKConfiguration(isEnabled: true, baseURL: "http://192.168.1.50:11434/v1", model: "qwen2.5"),
-        secretStore: MockSecretStore(initialKey: nil),
-        httpTransport: httpMock
-    )
-    #expect(await noKeyLAN.parse("咖啡25") == nil)
-    #expect(httpMock.requestCount == 0)
-
-    // Loopback Ollama works without API key and sends no Authorization header
+    // Loopback and private LAN Ollama work without API key and send no Authorization header
     let localMock = MockHTTPTransport { request in
         MockHTTPTransport.jsonResponse(body: validEnvelope, url: request.url!)
     }
-    let localhostParser = BYOKLLMParser(
-        configuration: BYOKConfiguration(isEnabled: true, baseURL: "http://127.0.0.1:11434/v1", model: "qwen2.5"),
-        secretStore: MockSecretStore(initialKey: nil),
-        httpTransport: localMock
-    )
-    let localDrafts = try #require(await localhostParser.parse("咖啡25"))
-    #expect(localDrafts.count == 1)
-    #expect(localDrafts[0].amountMinor == 2_500)
-    #expect(localMock.requestCount == 1)
-    #expect(localMock.recordedRequests[0].value(forHTTPHeaderField: "Authorization") == nil)
+    for localURL in ["http://127.0.0.1:11434/v1", "http://192.168.1.50:11434/v1"] {
+        let localParser = BYOKLLMParser(
+            configuration: BYOKConfiguration(isEnabled: true, baseURL: localURL, model: "qwen2.5"),
+            secretStore: MockSecretStore(initialKey: nil),
+            httpTransport: localMock
+        )
+        let localDrafts = try #require(await localParser.parse("咖啡25"))
+        #expect(localDrafts.count == 1)
+        #expect(localDrafts[0].amountMinor == 2_500)
+    }
+    #expect(localMock.requestCount == 2)
+    #expect(localMock.recordedRequests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == nil })
 }
 
 @Test func byokFailuresDegradeGracefullyToTier1() async throws {
@@ -512,4 +513,69 @@ private func makeSmartTestEnv() throws -> SmartTestEnv {
     let parser = FoundationModelsParser()
     let result = await parser.parse("   ")
     #expect(result == nil)
+}
+
+@Test func tier1PreservesChineseNounsAndDigitsInsideProductNames() {
+    let ref = makeShanghaiDate(year: 2026, month: 12, day: 24, hour: 10, minute: 0)
+
+    let flower = RuleBasedNaturalLanguageParser.parse("鲜花50", referenceDate: ref)
+    #expect(flower.count == 1)
+    #expect(flower[0].merchant == "鲜花")
+    #expect(flower[0].amountMinor == 5_000)
+
+    let tofu = RuleBasedNaturalLanguageParser.parse("豆花10", referenceDate: ref)
+    #expect(tofu.count == 1)
+    #expect(tofu[0].merchant == "豆花")
+    #expect(tofu[0].amountMinor == 1_000)
+
+    let downPayment = RuleBasedNaturalLanguageParser.parse("首付10000", referenceDate: ref)
+    #expect(downPayment.count == 1)
+    #expect(downPayment[0].merchant == "首付")
+    #expect(downPayment[0].amountMinor == 1_000_000)
+
+    let sevenEleven = RuleBasedNaturalLanguageParser.parse("昨天7-11买水5元", referenceDate: ref)
+    #expect(sevenEleven.count == 1)
+    #expect(sevenEleven[0].merchant == "7-11买水")
+    #expect(sevenEleven[0].amountMinor == 500)
+    #expect(shanghaiDayComponents(sevenEleven[0].occurredAtMs).day == 23)
+
+    let iPhone = RuleBasedNaturalLanguageParser.parse("昨天买iPhone16花了5999", referenceDate: ref)
+    #expect(iPhone.count == 1)
+    #expect(iPhone[0].merchant == "iPhone16")
+    #expect(iPhone[0].amountMinor == 599_900)
+    #expect(shanghaiDayComponents(iPhone[0].occurredAtMs).day == 23)
+
+    let iPhoneSpaced = RuleBasedNaturalLanguageParser.parse("昨天买iPhone16 5999元", referenceDate: ref)
+    #expect(iPhoneSpaced.count == 1)
+    #expect(iPhoneSpaced[0].merchant == "iPhone16")
+    #expect(iPhoneSpaced[0].amountMinor == 599_900)
+    #expect(shanghaiDayComponents(iPhoneSpaced[0].occurredAtMs).day == 23)
+}
+
+@Test func urlSessionTransportBlocksRedirectsAndSetsResourceTimeout() {
+    let transport = URLSessionHTTPTransport()
+    #expect(transport.session !== URLSession.shared)
+    #expect(transport.session.configuration.timeoutIntervalForResource == 20)
+    #expect(transport.session.configuration.httpShouldSetCookies == false)
+
+    let delegate = URLSessionHTTPTransport.NoRedirectDelegate()
+    let redirectResponse = HTTPURLResponse(
+        url: URL(string: "https://api.openai.com/v1/chat/completions")!,
+        statusCode: 302,
+        httpVersion: "HTTP/1.1",
+        headerFields: ["Location": "http://evil.example.com/steal"]
+    )!
+    let dummyTask = transport.session.dataTask(with: URL(string: "https://api.openai.com/v1/chat/completions")!)
+    let redirectedRequest = URLRequest(url: URL(string: "http://evil.example.com/steal")!)
+
+    var capturedRequest: URLRequest? = redirectedRequest
+    delegate.urlSession(
+        transport.session,
+        task: dummyTask,
+        willPerformHTTPRedirection: redirectResponse,
+        newRequest: redirectedRequest
+    ) { result in
+        capturedRequest = result
+    }
+    #expect(capturedRequest == nil)
 }

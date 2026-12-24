@@ -19,7 +19,7 @@ public enum RuleBasedNaturalLanguageParser {
     ]
 
     private static let trailingFillers = [
-        "支付了", "花费", "花了", "付了", "支付", "付款", "一共", "总计", "合计", "共", "花", "付"
+        "支付了", "花费", "花了", "付了", "支付", "付款", "一共", "总计", "合计"
     ]
 
     private static let complexMarkers = [
@@ -51,7 +51,7 @@ public enum RuleBasedNaturalLanguageParser {
     ]
 
     private static let entryRegex = try! NSRegularExpression(
-        pattern: #"([^\d¥￥]+?)\s*(¥|￥|RMB|CNY|rmb|cny)?\s*(\d+(?:\.\d+)?)\s*(块钱|块|元|圆|RMB|CNY|rmb|cny)?(?=$|\s)"#
+        pattern: #"(.+?)\s*(?:(¥|￥|RMB|CNY|rmb|cny)\s*(\d+(?:\.\d+)?)|(?<![A-Za-z0-9\-\.])(\d+(?:\.\d+)?))\s*(块钱|块|元|圆|RMB|CNY|rmb|cny)?(?=$|\s)"#
     )
 
     public static func parse(_ text: String, referenceDate: Date = Date()) -> [ParsedEntryDraft] {
@@ -73,25 +73,35 @@ public enum RuleBasedNaturalLanguageParser {
         var activeDateOffset = 0
 
         for chunk in chunks {
-            let fullRange = NSRange(chunk.startIndex..<chunk.endIndex, in: chunk)
-            let matches = entryRegex.matches(in: chunk, options: [], range: fullRange)
+            var workingChunk = chunk
+            if let (offset, strippedChunk) = extractLeadingRelativeDate(from: workingChunk) {
+                activeDateOffset = offset
+                workingChunk = strippedChunk
+            }
+            guard !workingChunk.isEmpty else {
+                continue
+            }
+
+            let fullRange = NSRange(workingChunk.startIndex..<workingChunk.endIndex, in: workingChunk)
+            let matches = entryRegex.matches(in: workingChunk, options: [], range: fullRange)
             guard !matches.isEmpty else {
-                // Keep date context if a standalone date chunk precedes the entries.
-                if let (offset, _) = extractRelativeDate(from: chunk) {
+                if let (offset, _) = extractRelativeDate(from: workingChunk) {
                     activeDateOffset = offset
                 }
                 continue
             }
 
             for match in matches {
-                guard let rawLabel = captureGroup(1, in: match, text: chunk),
-                      let amountString = captureGroup(3, in: match, text: chunk) else {
+                guard let rawLabel = captureGroup(1, in: match, text: workingChunk) else {
+                    continue
+                }
+                let prefixCurrency = captureGroup(2, in: match, text: workingChunk)
+                guard let amountString = captureGroup(3, in: match, text: workingChunk)
+                    ?? captureGroup(4, in: match, text: workingChunk) else {
                     continue
                 }
 
-                let hasCurrencyPrefix = captureGroup(2, in: match, text: chunk) != nil
-                let hasCurrencySuffix = captureGroup(4, in: match, text: chunk) != nil
-                let hasCurrencyUnit = hasCurrencyPrefix || hasCurrencySuffix
+                let hasCurrencyUnit = prefixCurrency != nil || captureGroup(5, in: match, text: workingChunk) != nil
 
                 var workingLabel = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let (offset, stripped) = extractRelativeDate(from: workingLabel) {
@@ -155,6 +165,17 @@ public enum RuleBasedNaturalLanguageParser {
             return true
         }
         return false
+    }
+
+    private static func extractLeadingRelativeDate(from chunk: String) -> (Int, String)? {
+        for (token, offset) in relativeDateTokens {
+            if chunk.hasPrefix(token) {
+                let cleaned = String(chunk.dropFirst(token.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return (offset, cleaned)
+            }
+        }
+        return nil
     }
 
     private static func extractRelativeDate(from label: String) -> (Int, String)? {
