@@ -34,13 +34,29 @@ struct LedgerSwitcherSheet: View {
                                         )
 
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(ledger.name)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.primary)
+                                        HStack(spacing: 6) {
+                                            Text(ledger.name)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+
+                                            if ledger.kind == .sharedReserved {
+                                                Text("同步接口就绪")
+                                                    .font(.caption2.weight(.medium))
+                                                    .foregroundStyle(.pink)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(
+                                                        Capsule()
+                                                            .fill(Color.pink.opacity(0.12))
+                                                    )
+                                                    .fixedSize()
+                                            }
+                                        }
                                         Text(
                                             ledger.kind == .personal
                                                 ? "个人账本 · \(ledger.currencyCode)"
-                                                : "情侣共享同步接口已就绪（本地占位）· \(ledger.currencyCode)"
+                                                : "共享账本（本地占位）· \(ledger.currencyCode)"
                                         )
                                         .font(.caption)
                                         .foregroundStyle(.secondary)

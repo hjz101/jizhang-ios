@@ -7,6 +7,7 @@ struct SettingsTabView: View {
 
     @State private var activeLedger: Ledger?
     @State private var pendingInboxCount: Int = 0
+    @State private var unresolvedConflictCount: Int = 0
     @State private var showLedgerSwitcher = false
     @State private var showSalaryProfile = false
     @State private var showSalarySlip = false
@@ -163,6 +164,52 @@ struct SettingsTabView: View {
                         }
 
                         Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Divider().padding(.leading, 60).opacity(0.55)
+
+                NavigationLink {
+                    SyncStatusView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(tint)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(tint.opacity(0.14))
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("同步状态与冲突中心")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("本地 Outbox、冲突留档与契约自检")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        if unresolvedConflictCount > 0 {
+                            Text("\(unresolvedConflictCount)")
+                                .font(.caption2.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.orange))
+                        }
 
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
@@ -582,8 +629,10 @@ struct SettingsTabView: View {
         }
         if let ledgerID = activeLedger?.id {
             pendingInboxCount = (try? environment.pendingInboxRepository.pendingCount(ledgerID: ledgerID)) ?? 0
+            unresolvedConflictCount = (try? environment.syncEngine.listConflicts(ledgerID: ledgerID, includeResolved: false).count) ?? 0
         } else {
             pendingInboxCount = 0
+            unresolvedConflictCount = 0
         }
     }
 }

@@ -2,6 +2,10 @@ import Foundation
 import GRDB
 
 public struct InsightsService: Sendable {
+    private static let anomalyFloorMinor: Int64 = 20_000
+    private static let anomalyMinBaselineCount = 3
+    private static let anomalyLookbackMonths = 6
+
     private let database: DatabaseManager
     private let calendar: Calendar
 
@@ -29,28 +33,7 @@ public struct InsightsService: Sendable {
                 refundMode: refundMode
             )
         }
-
-        var netExpenseMinor: Int64 = 0
-        var disposableIncomeMinor: Int64 = 0
-        var totalCompensationIncomeMinor: Int64 = 0
-
-        for posting in events.expensePostings {
-            netExpenseMinor += posting.amountMinor
-        }
-        for posting in events.incomePostings {
-            disposableIncomeMinor += posting.disposableMinor
-            totalCompensationIncomeMinor += posting.totalCompensationMinor
-        }
-
-        return MonthlySummary(
-            year: year,
-            month: month,
-            yearMonth: Self.formatYearMonth(year: year, month: month),
-            netExpenseMinor: netExpenseMinor,
-            disposableIncomeMinor: disposableIncomeMinor,
-            totalCompensationIncomeMinor: totalCompensationIncomeMinor,
-            netCashFlowMinor: disposableIncomeMinor - netExpenseMinor
-        )
+        return Self.buildMonthlySummary(year: year, month: month, from: events)
     }
 
     public func categoryBreakdown(
@@ -68,39 +51,10 @@ public struct InsightsService: Sendable {
                 endExclusiveMs: range.endExclusiveMs,
                 refundMode: refundMode
             )
-            let categories = try Category
-                .filter(Column("ledger_id") == ledgerID.uuidString)
-                .fetchAll(db)
-            let map = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
-            return (events, map)
+            let categoriesByID = try fetchCategoriesByID(in: db, ledgerID: ledgerID)
+            return (events, categoriesByID)
         }
-
-        var totalsByCategory: [UUID?: Int64] = [:]
-        for posting in events.expensePostings {
-            totalsByCategory[posting.categoryID, default: 0] += posting.amountMinor
-        }
-
-        return totalsByCategory
-            .compactMap { categoryID, amount -> CategorySpendItem? in
-                guard amount != 0 else { return nil }
-                let category = categoryID.flatMap { categoriesByID[$0] }
-                return CategorySpendItem(
-                    categoryID: categoryID,
-                    categoryName: category?.name ?? "未分类",
-                    icon: category?.icon,
-                    colorToken: category?.colorToken,
-                    netAmountMinor: amount
-                )
-            }
-            .sorted { lhs, rhs in
-                if lhs.netAmountMinor != rhs.netAmountMinor {
-                    return lhs.netAmountMinor > rhs.netAmountMinor
-                }
-                if lhs.categoryName != rhs.categoryName {
-                    return lhs.categoryName < rhs.categoryName
-                }
-                return lhs.id < rhs.id
-            }
+        return buildCategoryBreakdown(from: events, categoriesByID: categoriesByID)
     }
 
     public func monthlyTrend(
@@ -123,37 +77,7 @@ public struct InsightsService: Sendable {
                 refundMode: refundMode
             )
         }
-
-        var netExpenseByMonth = Array(repeating: Int64(0), count: 12)
-        var disposableByMonth = Array(repeating: Int64(0), count: 12)
-        var totalCompByMonth = Array(repeating: Int64(0), count: 12)
-
-        for posting in events.expensePostings {
-            let month = calendar.component(.month, from: Self.date(fromMs: posting.timestampMs))
-            guard (1...12).contains(month) else { continue }
-            netExpenseByMonth[month - 1] += posting.amountMinor
-        }
-        for posting in events.incomePostings {
-            let month = calendar.component(.month, from: Self.date(fromMs: posting.timestampMs))
-            guard (1...12).contains(month) else { continue }
-            disposableByMonth[month - 1] += posting.disposableMinor
-            totalCompByMonth[month - 1] += posting.totalCompensationMinor
-        }
-
-        return (1...12).map { month in
-            let netExpense = netExpenseByMonth[month - 1]
-            let disposable = disposableByMonth[month - 1]
-            let totalComp = totalCompByMonth[month - 1]
-            return MonthlySummary(
-                year: year,
-                month: month,
-                yearMonth: Self.formatYearMonth(year: year, month: month),
-                netExpenseMinor: netExpense,
-                disposableIncomeMinor: disposable,
-                totalCompensationIncomeMinor: totalComp,
-                netCashFlowMinor: disposable - netExpense
-            )
-        }
+        return buildMonthlyTrend(year: year, from: events)
     }
 
     public func dailyHeatmap(
@@ -307,6 +231,477 @@ public struct InsightsService: Sendable {
             totalValuationDeltaMinor: total,
             byAccount: items
         )
+    }
+
+    public func detectAnomalies(
+        ledgerID: UUID,
+        year: Int,
+        month: Int,
+        refundMode: RefundAttributionMode
+    ) throws -> [SpendingAnomaly] {
+        try database.reader.read { db in
+            let categoriesByID = try fetchCategoriesByID(in: db, ledgerID: ledgerID)
+            return try detectAnomalies(
+                in: db,
+                ledgerID: ledgerID,
+                year: year,
+                month: month,
+                refundMode: refundMode,
+                categoriesByID: categoriesByID
+            )
+        }
+    }
+
+    public func monthlyReview(
+        ledgerID: UUID,
+        year: Int,
+        month: Int,
+        refundMode: RefundAttributionMode
+    ) throws -> MonthlyReviewSummary {
+        let prevYear = month == 1 ? year - 1 : year
+        let prevMonth = month == 1 ? 12 : month - 1
+        let currentBounds = try monthBounds(year: year, month: month)
+        let prevBounds = try monthBounds(year: prevYear, month: prevMonth)
+        let lastYearBounds = try monthBounds(year: year - 1, month: month)
+
+        let (
+            currentEvents,
+            previousMonthEvents,
+            lastYearMonthEvents,
+            categoriesByID,
+            anomalies
+        ) = try database.reader.read {
+            db -> (ReportEvents, ReportEvents, ReportEvents, [UUID: Category], [SpendingAnomaly]) in
+            let currentEvents = try loadReportEvents(
+                in: db,
+                ledgerID: ledgerID,
+                startMs: currentBounds.startMs,
+                endExclusiveMs: currentBounds.endExclusiveMs,
+                refundMode: refundMode
+            )
+            let previousMonthEvents = try loadReportEvents(
+                in: db,
+                ledgerID: ledgerID,
+                startMs: prevBounds.startMs,
+                endExclusiveMs: prevBounds.endExclusiveMs,
+                refundMode: refundMode
+            )
+            let lastYearMonthEvents = try loadReportEvents(
+                in: db,
+                ledgerID: ledgerID,
+                startMs: lastYearBounds.startMs,
+                endExclusiveMs: lastYearBounds.endExclusiveMs,
+                refundMode: refundMode
+            )
+            let categoriesByID = try fetchCategoriesByID(in: db, ledgerID: ledgerID)
+            let anomalies = try detectAnomalies(
+                in: db,
+                ledgerID: ledgerID,
+                year: year,
+                month: month,
+                refundMode: refundMode,
+                categoriesByID: categoriesByID
+            )
+            return (currentEvents, previousMonthEvents, lastYearMonthEvents, categoriesByID, anomalies)
+        }
+
+        let currentSummary = Self.buildMonthlySummary(year: year, month: month, from: currentEvents)
+        let previousMonthSummary = Self.buildMonthlySummary(year: prevYear, month: prevMonth, from: previousMonthEvents)
+        let lastYearMonthSummary = Self.buildMonthlySummary(year: year - 1, month: month, from: lastYearMonthEvents)
+
+        let momExpenseDeltaMinor = currentSummary.netExpenseMinor - previousMonthSummary.netExpenseMinor
+        let momExpenseDeltaRatio = Self.ratio(numerator: momExpenseDeltaMinor, denominator: previousMonthSummary.netExpenseMinor)
+        let yoyExpenseDeltaMinor = currentSummary.netExpenseMinor - lastYearMonthSummary.netExpenseMinor
+        let yoyExpenseDeltaRatio = Self.ratio(numerator: yoyExpenseDeltaMinor, denominator: lastYearMonthSummary.netExpenseMinor)
+        let savingRate = Self.ratio(
+            numerator: currentSummary.netCashFlowMinor,
+            denominator: currentSummary.disposableIncomeMinor
+        )
+
+        let currentCategories = buildCategoryBreakdown(from: currentEvents, categoriesByID: categoriesByID)
+        let previousCategories = buildCategoryBreakdown(from: previousMonthEvents, categoriesByID: categoriesByID)
+        let currentByID = Dictionary(uniqueKeysWithValues: currentCategories.map { ($0.categoryID, $0) })
+        let previousByID = Dictionary(uniqueKeysWithValues: previousCategories.map { ($0.categoryID, $0) })
+        let allCategoryIDs = Set(currentByID.keys).union(previousByID.keys)
+
+        let topCategoryChanges: [CategoryDeltaItem] = allCategoryIDs.compactMap { categoryID in
+            let currentItem = currentByID[categoryID]
+            let previousItem = previousByID[categoryID]
+            let currentMinor = currentItem?.netAmountMinor ?? 0
+            let previousMinor = previousItem?.netAmountMinor ?? 0
+            let deltaMinor = currentMinor - previousMinor
+            guard deltaMinor != 0 else { return nil }
+            let meta = currentItem ?? previousItem
+            return CategoryDeltaItem(
+                categoryID: categoryID,
+                categoryName: meta?.categoryName ?? "未分类",
+                icon: meta?.icon,
+                colorToken: meta?.colorToken,
+                currentMinor: currentMinor,
+                previousMinor: previousMinor,
+                deltaMinor: deltaMinor,
+                deltaRatio: Self.ratio(numerator: deltaMinor, denominator: previousMinor)
+            )
+        }
+        .sorted { lhs, rhs in
+            if lhs.deltaMinor.magnitude != rhs.deltaMinor.magnitude {
+                return lhs.deltaMinor.magnitude > rhs.deltaMinor.magnitude
+            }
+            if lhs.categoryName != rhs.categoryName {
+                return lhs.categoryName < rhs.categoryName
+            }
+            return lhs.id < rhs.id
+        }
+
+        return MonthlyReviewSummary(
+            year: year,
+            month: month,
+            currentSummary: currentSummary,
+            previousMonthSummary: previousMonthSummary,
+            lastYearMonthSummary: lastYearMonthSummary,
+            momExpenseDeltaMinor: momExpenseDeltaMinor,
+            momExpenseDeltaRatio: momExpenseDeltaRatio,
+            yoyExpenseDeltaMinor: yoyExpenseDeltaMinor,
+            yoyExpenseDeltaRatio: yoyExpenseDeltaRatio,
+            savingRate: savingRate,
+            topCategoryChanges: topCategoryChanges,
+            anomalies: anomalies
+        )
+    }
+
+    public func annualReview(
+        ledgerID: UUID,
+        year: Int,
+        refundMode: RefundAttributionMode
+    ) throws -> AnnualReviewSummary {
+        guard (1...9999).contains(year) else {
+            throw InsightsServiceError.invalidYear(year)
+        }
+        guard (1...9999).contains(year - 1) else {
+            throw InsightsServiceError.invalidYear(year - 1)
+        }
+        let yearStart = try monthBounds(year: year, month: 1).startMs
+        let nextYearStart = try monthBounds(year: year, month: 12).endExclusiveMs
+        let prevYearStart = try monthBounds(year: year - 1, month: 1).startMs
+        let prevYearEnd = yearStart
+
+        let (yearEvents, previousYearEvents, categoriesByID) = try database.reader.read {
+            db -> (ReportEvents, ReportEvents, [UUID: Category]) in
+            let yearEvents = try loadReportEvents(
+                in: db,
+                ledgerID: ledgerID,
+                startMs: yearStart,
+                endExclusiveMs: nextYearStart,
+                refundMode: refundMode
+            )
+            let previousYearEvents = try loadReportEvents(
+                in: db,
+                ledgerID: ledgerID,
+                startMs: prevYearStart,
+                endExclusiveMs: prevYearEnd,
+                refundMode: refundMode
+            )
+            let categoriesByID = try fetchCategoriesByID(in: db, ledgerID: ledgerID)
+            return (yearEvents, previousYearEvents, categoriesByID)
+        }
+
+        let monthlySummaries = buildMonthlyTrend(year: year, from: yearEvents)
+        let totalNetExpenseMinor = monthlySummaries.reduce(Int64(0)) { $0 + $1.netExpenseMinor }
+        let totalDisposableIncomeMinor = monthlySummaries.reduce(Int64(0)) { $0 + $1.disposableIncomeMinor }
+        let totalCompensationIncomeMinor = monthlySummaries.reduce(Int64(0)) { $0 + $1.totalCompensationIncomeMinor }
+        let netSavingsMinor = totalDisposableIncomeMinor - totalNetExpenseMinor
+        let savingRate = Self.ratio(numerator: netSavingsMinor, denominator: totalDisposableIncomeMinor)
+
+        let previousYearNetExpenseMinor = previousYearEvents.expensePostings.reduce(Int64(0)) { $0 + $1.amountMinor }
+        let yoyExpenseDeltaMinor = totalNetExpenseMinor - previousYearNetExpenseMinor
+        let yoyExpenseDeltaRatio = Self.ratio(numerator: yoyExpenseDeltaMinor, denominator: previousYearNetExpenseMinor)
+
+        let peakExpenseMonth = monthlySummaries
+            .filter { $0.netExpenseMinor > 0 }
+            .max { $0.netExpenseMinor < $1.netExpenseMinor }
+
+        return AnnualReviewSummary(
+            year: year,
+            totalNetExpenseMinor: totalNetExpenseMinor,
+            totalDisposableIncomeMinor: totalDisposableIncomeMinor,
+            totalCompensationIncomeMinor: totalCompensationIncomeMinor,
+            netSavingsMinor: netSavingsMinor,
+            savingRate: savingRate,
+            previousYearNetExpenseMinor: previousYearNetExpenseMinor,
+            yoyExpenseDeltaMinor: yoyExpenseDeltaMinor,
+            yoyExpenseDeltaRatio: yoyExpenseDeltaRatio,
+            peakExpenseMonth: peakExpenseMonth,
+            topCategories: buildCategoryBreakdown(from: yearEvents, categoriesByID: categoriesByID),
+            monthlySummaries: monthlySummaries
+        )
+    }
+
+    // MARK: - Internal Helpers
+
+    private func fetchCategoriesByID(in db: Database, ledgerID: UUID) throws -> [UUID: Category] {
+        let categories = try Category
+            .filter(Column("ledger_id") == ledgerID.uuidString)
+            .fetchAll(db)
+        return Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+    }
+
+    private static func buildMonthlySummary(year: Int, month: Int, from events: ReportEvents) -> MonthlySummary {
+        var netExpenseMinor: Int64 = 0
+        var disposableIncomeMinor: Int64 = 0
+        var totalCompensationIncomeMinor: Int64 = 0
+
+        for posting in events.expensePostings {
+            netExpenseMinor += posting.amountMinor
+        }
+        for posting in events.incomePostings {
+            disposableIncomeMinor += posting.disposableMinor
+            totalCompensationIncomeMinor += posting.totalCompensationMinor
+        }
+
+        return MonthlySummary(
+            year: year,
+            month: month,
+            yearMonth: formatYearMonth(year: year, month: month),
+            netExpenseMinor: netExpenseMinor,
+            disposableIncomeMinor: disposableIncomeMinor,
+            totalCompensationIncomeMinor: totalCompensationIncomeMinor,
+            netCashFlowMinor: disposableIncomeMinor - netExpenseMinor
+        )
+    }
+
+    private func buildMonthlyTrend(year: Int, from events: ReportEvents) -> [MonthlySummary] {
+        var netExpenseByMonth = Array(repeating: Int64(0), count: 12)
+        var disposableByMonth = Array(repeating: Int64(0), count: 12)
+        var totalCompByMonth = Array(repeating: Int64(0), count: 12)
+
+        for posting in events.expensePostings {
+            let month = calendar.component(.month, from: Self.date(fromMs: posting.timestampMs))
+            guard (1...12).contains(month) else { continue }
+            netExpenseByMonth[month - 1] += posting.amountMinor
+        }
+        for posting in events.incomePostings {
+            let month = calendar.component(.month, from: Self.date(fromMs: posting.timestampMs))
+            guard (1...12).contains(month) else { continue }
+            disposableByMonth[month - 1] += posting.disposableMinor
+            totalCompByMonth[month - 1] += posting.totalCompensationMinor
+        }
+
+        return (1...12).map { month in
+            let netExpense = netExpenseByMonth[month - 1]
+            let disposable = disposableByMonth[month - 1]
+            let totalComp = totalCompByMonth[month - 1]
+            return MonthlySummary(
+                year: year,
+                month: month,
+                yearMonth: Self.formatYearMonth(year: year, month: month),
+                netExpenseMinor: netExpense,
+                disposableIncomeMinor: disposable,
+                totalCompensationIncomeMinor: totalComp,
+                netCashFlowMinor: disposable - netExpense
+            )
+        }
+    }
+
+    private func detectAnomalies(
+        in db: Database,
+        ledgerID: UUID,
+        year: Int,
+        month: Int,
+        refundMode: RefundAttributionMode,
+        categoriesByID: [UUID: Category]
+    ) throws -> [SpendingAnomaly] {
+        let targetBounds = try monthBounds(year: year, month: month)
+        let targetStartDate = calendar.startOfDay(for: Self.date(fromMs: targetBounds.startMs))
+        guard let rawBaselineStart = calendar.date(
+            byAdding: .month,
+            value: -Self.anomalyLookbackMonths,
+            to: targetStartDate
+        ) else {
+            throw InsightsServiceError.invalidCalendarCalculation
+        }
+        let baselineStartMs = Self.timestampMs(from: calendar.startOfDay(for: rawBaselineStart))
+
+        let ledgerIDString = ledgerID.uuidString
+        let expenses = try Transaction
+            .filter(
+                Column("ledger_id") == ledgerIDString
+                    && Column("deleted_at") == nil
+                    && Column("kind") == TransactionKind.expense.rawValue
+                    && Column("occurred_at") >= baselineStartMs
+                    && Column("occurred_at") < targetBounds.endExclusiveMs
+            )
+            .fetchAll(db)
+
+        let refundRows = try Row.fetchAll(
+            db,
+            sql: """
+            SELECT r.parent_transaction_id,
+                   r.amount_minor,
+                   r.refund_reimbursable_offset_minor,
+                   r.occurred_at
+            FROM transactions r
+            INNER JOIN transactions p
+              ON p.id = r.parent_transaction_id
+             AND p.ledger_id = r.ledger_id
+            WHERE r.ledger_id = ?
+              AND r.deleted_at IS NULL
+              AND r.kind = ?
+              AND p.deleted_at IS NULL
+              AND p.kind = ?
+              AND p.occurred_at >= ?
+              AND p.occurred_at < ?
+            """,
+            arguments: [
+                ledgerIDString,
+                TransactionKind.refund.rawValue,
+                TransactionKind.expense.rawValue,
+                baselineStartMs,
+                targetBounds.endExclusiveMs
+            ]
+        )
+
+        let splitExpenseIDs = expenses.compactMap { $0.isSplit ? $0.id : nil }
+        let splitsByTxID = try fetchSplitsByTransactionID(
+            in: db,
+            ledgerID: ledgerIDString,
+            transactionIDs: splitExpenseIDs
+        )
+
+        struct ChildRefund {
+            let personalMinor: Int64
+            let occurredAt: Int64
+        }
+
+        var refundsByParentID: [UUID: [ChildRefund]] = [:]
+        for row in refundRows {
+            guard let parentString: String = row["parent_transaction_id"],
+                  let parentID = UUID(uuidString: parentString) else {
+                continue
+            }
+            let amount: Int64 = row["amount_minor"]
+            let offset: Int64 = row["refund_reimbursable_offset_minor"]
+            let occurredAt: Int64 = row["occurred_at"]
+            refundsByParentID[parentID, default: []].append(
+                ChildRefund(personalMinor: amount - offset, occurredAt: occurredAt)
+            )
+        }
+
+        func resolveNetExpense(for tx: Transaction, isBaseline: Bool) -> (netMinor: Int64, categoryID: UUID?) {
+            let personalBase: Int64
+            let resolvedCategoryID: UUID?
+            if tx.isSplit, let splits = splitsByTxID[tx.id], !splits.isEmpty {
+                var sum: Int64 = 0
+                var topSplitCategoryID: UUID?
+                var topSplitPersonal: Int64 = 0
+                for split in splits {
+                    let personal = split.amountMinor - split.reimbursableMinor
+                    sum += personal
+                    if personal > topSplitPersonal {
+                        topSplitPersonal = personal
+                        topSplitCategoryID = split.categoryID
+                    }
+                }
+                personalBase = sum
+                resolvedCategoryID = tx.categoryID ?? topSplitCategoryID
+            } else {
+                personalBase = tx.amountMinor - tx.reimbursableMinor
+                resolvedCategoryID = tx.categoryID
+            }
+
+            let personalRefunds = (refundsByParentID[tx.id] ?? []).reduce(Int64(0)) { total, refund in
+                let applies: Bool
+                switch refundMode {
+                case .byOriginalExpenseMonth:
+                    applies = true
+                case .byOccurrenceMonth:
+                    applies = isBaseline
+                        ? (refund.occurredAt >= baselineStartMs && refund.occurredAt < targetBounds.startMs)
+                        : (refund.occurredAt >= targetBounds.startMs && refund.occurredAt < targetBounds.endExclusiveMs)
+                }
+                return applies ? total + refund.personalMinor : total
+            }
+            return (max(0, personalBase - personalRefunds), resolvedCategoryID)
+        }
+
+        var baselineByCategory: [UUID: [Int64]] = [:]
+        var overallBaseline: [Int64] = []
+        var targetExpenses: [(tx: Transaction, netMinor: Int64, categoryID: UUID?)] = []
+
+        for tx in expenses {
+            let isBaseline = tx.occurredAt < targetBounds.startMs
+            let (netMinor, categoryID) = resolveNetExpense(for: tx, isBaseline: isBaseline)
+            if isBaseline {
+                guard netMinor > 0 else { continue }
+                overallBaseline.append(netMinor)
+                if let categoryID {
+                    baselineByCategory[categoryID, default: []].append(netMinor)
+                }
+            } else if netMinor > 0 {
+                targetExpenses.append((tx, netMinor, categoryID))
+            }
+        }
+
+        let overallMedian = overallBaseline.count >= Self.anomalyMinBaselineCount
+            ? Self.medianMinor(of: overallBaseline)
+            : nil
+
+        var anomalies: [SpendingAnomaly] = []
+        for item in targetExpenses {
+            guard item.netMinor >= Self.anomalyFloorMinor else { continue }
+            let categoryName = item.categoryID.flatMap { categoriesByID[$0]?.name } ?? "未分类"
+            let merchantOrNote = Self.trimToNil(item.tx.merchant)
+                ?? Self.trimToNil(item.tx.note)
+                ?? categoryName
+
+            if let categoryID = item.categoryID,
+               let categoryValues = baselineByCategory[categoryID],
+               categoryValues.count >= Self.anomalyMinBaselineCount {
+                let baseline = Self.medianMinor(of: categoryValues)
+                if Int128(item.netMinor) >= Int128(baseline) * 2 {
+                    let multiple = Decimal(item.netMinor) / Decimal(baseline)
+                    anomalies.append(
+                        SpendingAnomaly(
+                            transactionID: item.tx.id,
+                            merchantOrNote: merchantOrNote,
+                            categoryID: categoryID,
+                            categoryName: categoryName,
+                            netAmountMinor: item.netMinor,
+                            baselineMinor: baseline,
+                            multiple: multiple,
+                            occurredAt: item.tx.occurredAt,
+                            reason: "单笔支出高于近6个月「\(categoryName)」中位数 \(Self.formatMultiple(multiple)) 倍"
+                        )
+                    )
+                }
+            } else if let baseline = overallMedian {
+                if Int128(item.netMinor) * 2 >= Int128(baseline) * 5 {
+                    let multiple = Decimal(item.netMinor) / Decimal(baseline)
+                    anomalies.append(
+                        SpendingAnomaly(
+                            transactionID: item.tx.id,
+                            merchantOrNote: merchantOrNote,
+                            categoryID: item.categoryID,
+                            categoryName: categoryName,
+                            netAmountMinor: item.netMinor,
+                            baselineMinor: baseline,
+                            multiple: multiple,
+                            occurredAt: item.tx.occurredAt,
+                            reason: "单笔支出高于近6个月整体消费中位数 \(Self.formatMultiple(multiple)) 倍"
+                        )
+                    )
+                }
+            }
+        }
+
+        return anomalies.sorted { lhs, rhs in
+            if lhs.netAmountMinor != rhs.netAmountMinor {
+                return lhs.netAmountMinor > rhs.netAmountMinor
+            }
+            if lhs.occurredAt != rhs.occurredAt {
+                return lhs.occurredAt > rhs.occurredAt
+            }
+            return lhs.transactionID.uuidString < rhs.transactionID.uuidString
+        }
     }
 
     // MARK: - Internal Helpers
@@ -738,6 +1133,69 @@ public struct InsightsService: Sendable {
             startIndex = endIndex
         }
         return result
+    }
+
+    private func buildCategoryBreakdown(
+        from events: ReportEvents,
+        categoriesByID: [UUID: Category]
+    ) -> [CategorySpendItem] {
+        var totalsByCategory: [UUID?: Int64] = [:]
+        for posting in events.expensePostings {
+            totalsByCategory[posting.categoryID, default: 0] += posting.amountMinor
+        }
+
+        return totalsByCategory
+            .compactMap { categoryID, amount -> CategorySpendItem? in
+                guard amount != 0 else { return nil }
+                let category = categoryID.flatMap { categoriesByID[$0] }
+                return CategorySpendItem(
+                    categoryID: categoryID,
+                    categoryName: category?.name ?? "未分类",
+                    icon: category?.icon,
+                    colorToken: category?.colorToken,
+                    netAmountMinor: amount
+                )
+            }
+            .sorted { lhs, rhs in
+                if lhs.netAmountMinor != rhs.netAmountMinor {
+                    return lhs.netAmountMinor > rhs.netAmountMinor
+                }
+                if lhs.categoryName != rhs.categoryName {
+                    return lhs.categoryName < rhs.categoryName
+                }
+                return lhs.id < rhs.id
+            }
+    }
+
+    private static func ratio(numerator: Int64, denominator: Int64) -> Decimal? {
+        guard denominator > 0 else { return nil }
+        return Decimal(numerator) / Decimal(denominator)
+    }
+
+    private static func medianMinor(of values: [Int64]) -> Int64 {
+        let sorted = values.sorted()
+        let mid = sorted.count / 2
+        if sorted.count.isMultiple(of: 2) {
+            let low = sorted[mid - 1]
+            let high = sorted[mid]
+            return (low / 2) + (high / 2) + (((low % 2) + (high % 2)) / 2)
+        }
+        return sorted[mid]
+    }
+
+    private static func trimToNil(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func formatMultiple(_ value: Decimal) -> String {
+        var input = value
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &input, 1, .plain)
+        return String(describing: rounded)
     }
 
     private static func formatYearMonth(year: Int, month: Int) -> String {

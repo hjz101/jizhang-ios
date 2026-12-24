@@ -138,7 +138,8 @@ private func makeRawStoreZip(
     #expect(upgradedInfo.migrations == [
         "v1_initial_schema",
         "v2_external_unique_per_ledger",
-        "v3_phase2_inbox_and_column_templates"
+        "v3_phase2_inbox_and_column_templates",
+        "v4_recurring_anchor_day"
     ])
     #expect(upgradedInfo.tables.contains("pending_inbox_items"))
     #expect(upgradedInfo.tables.contains("bank_mapping_templates"))

@@ -254,9 +254,9 @@ private func makeSeededDB() throws -> (DatabaseManager, BootstrapContext, Ledger
         #expect((row["ledger_id"] as String) == sharedLedger.id.uuidString)
         #expect((row["operation"] as String) == "insert")
         let payload: String = row["payload_json"]
-        let parsed = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: String]
-        #expect(parsed?["ledger_id"] == sharedLedger.id.uuidString)
-        #expect(parsed?["id"] == (row["entity_id"] as String))
+        let decoded = try JSONDecoder().decode(LedgerCore.Category.self, from: Data(payload.utf8))
+        #expect(decoded.ledgerID == sharedLedger.id)
+        #expect(decoded.id.uuidString == (row["entity_id"] as String))
     }
 }
 

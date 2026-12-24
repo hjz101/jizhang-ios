@@ -211,3 +211,156 @@ public struct InvestmentPnLSummary: Sendable, Equatable {
         self.byAccount = byAccount
     }
 }
+
+public struct SpendingAnomaly: Sendable, Equatable, Identifiable {
+    public var id: UUID { transactionID }
+    public let transactionID: UUID
+    public let merchantOrNote: String
+    public let categoryID: UUID?
+    public let categoryName: String
+    public let netAmountMinor: Int64
+    public let baselineMinor: Int64
+    public let multiple: Decimal
+    public let occurredAt: Int64
+    public let reason: String
+
+    public init(
+        transactionID: UUID,
+        merchantOrNote: String,
+        categoryID: UUID?,
+        categoryName: String,
+        netAmountMinor: Int64,
+        baselineMinor: Int64,
+        multiple: Decimal,
+        occurredAt: Int64,
+        reason: String
+    ) {
+        self.transactionID = transactionID
+        self.merchantOrNote = merchantOrNote
+        self.categoryID = categoryID
+        self.categoryName = categoryName
+        self.netAmountMinor = netAmountMinor
+        self.baselineMinor = baselineMinor
+        self.multiple = multiple
+        self.occurredAt = occurredAt
+        self.reason = reason
+    }
+}
+
+public struct CategoryDeltaItem: Sendable, Equatable, Identifiable {
+    public var id: String { categoryID?.uuidString ?? "uncategorized" }
+    public let categoryID: UUID?
+    public let categoryName: String
+    public let icon: String?
+    public let colorToken: String?
+    public let currentMinor: Int64
+    public let previousMinor: Int64
+    public let deltaMinor: Int64
+    public let deltaRatio: Decimal?
+
+    public init(
+        categoryID: UUID?,
+        categoryName: String,
+        icon: String? = nil,
+        colorToken: String? = nil,
+        currentMinor: Int64,
+        previousMinor: Int64,
+        deltaMinor: Int64,
+        deltaRatio: Decimal?
+    ) {
+        self.categoryID = categoryID
+        self.categoryName = categoryName
+        self.icon = icon
+        self.colorToken = colorToken
+        self.currentMinor = currentMinor
+        self.previousMinor = previousMinor
+        self.deltaMinor = deltaMinor
+        self.deltaRatio = deltaRatio
+    }
+}
+
+public struct MonthlyReviewSummary: Sendable, Equatable {
+    public let year: Int
+    public let month: Int
+    public let currentSummary: MonthlySummary
+    public let previousMonthSummary: MonthlySummary
+    public let lastYearMonthSummary: MonthlySummary
+    public let momExpenseDeltaMinor: Int64
+    public let momExpenseDeltaRatio: Decimal?
+    public let yoyExpenseDeltaMinor: Int64
+    public let yoyExpenseDeltaRatio: Decimal?
+    public let savingRate: Decimal?
+    public let topCategoryChanges: [CategoryDeltaItem]
+    public let anomalies: [SpendingAnomaly]
+
+    public init(
+        year: Int,
+        month: Int,
+        currentSummary: MonthlySummary,
+        previousMonthSummary: MonthlySummary,
+        lastYearMonthSummary: MonthlySummary,
+        momExpenseDeltaMinor: Int64,
+        momExpenseDeltaRatio: Decimal?,
+        yoyExpenseDeltaMinor: Int64,
+        yoyExpenseDeltaRatio: Decimal?,
+        savingRate: Decimal?,
+        topCategoryChanges: [CategoryDeltaItem],
+        anomalies: [SpendingAnomaly]
+    ) {
+        self.year = year
+        self.month = month
+        self.currentSummary = currentSummary
+        self.previousMonthSummary = previousMonthSummary
+        self.lastYearMonthSummary = lastYearMonthSummary
+        self.momExpenseDeltaMinor = momExpenseDeltaMinor
+        self.momExpenseDeltaRatio = momExpenseDeltaRatio
+        self.yoyExpenseDeltaMinor = yoyExpenseDeltaMinor
+        self.yoyExpenseDeltaRatio = yoyExpenseDeltaRatio
+        self.savingRate = savingRate
+        self.topCategoryChanges = topCategoryChanges
+        self.anomalies = anomalies
+    }
+}
+
+public struct AnnualReviewSummary: Sendable, Equatable {
+    public let year: Int
+    public let totalNetExpenseMinor: Int64
+    public let totalDisposableIncomeMinor: Int64
+    public let totalCompensationIncomeMinor: Int64
+    public let netSavingsMinor: Int64
+    public let savingRate: Decimal?
+    public let previousYearNetExpenseMinor: Int64
+    public let yoyExpenseDeltaMinor: Int64
+    public let yoyExpenseDeltaRatio: Decimal?
+    public let peakExpenseMonth: MonthlySummary?
+    public let topCategories: [CategorySpendItem]
+    public let monthlySummaries: [MonthlySummary]
+
+    public init(
+        year: Int,
+        totalNetExpenseMinor: Int64,
+        totalDisposableIncomeMinor: Int64,
+        totalCompensationIncomeMinor: Int64,
+        netSavingsMinor: Int64,
+        savingRate: Decimal?,
+        previousYearNetExpenseMinor: Int64,
+        yoyExpenseDeltaMinor: Int64,
+        yoyExpenseDeltaRatio: Decimal?,
+        peakExpenseMonth: MonthlySummary?,
+        topCategories: [CategorySpendItem],
+        monthlySummaries: [MonthlySummary]
+    ) {
+        self.year = year
+        self.totalNetExpenseMinor = totalNetExpenseMinor
+        self.totalDisposableIncomeMinor = totalDisposableIncomeMinor
+        self.totalCompensationIncomeMinor = totalCompensationIncomeMinor
+        self.netSavingsMinor = netSavingsMinor
+        self.savingRate = savingRate
+        self.previousYearNetExpenseMinor = previousYearNetExpenseMinor
+        self.yoyExpenseDeltaMinor = yoyExpenseDeltaMinor
+        self.yoyExpenseDeltaRatio = yoyExpenseDeltaRatio
+        self.peakExpenseMonth = peakExpenseMonth
+        self.topCategories = topCategories
+        self.monthlySummaries = monthlySummaries
+    }
+}
