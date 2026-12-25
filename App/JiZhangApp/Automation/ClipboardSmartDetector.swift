@@ -32,18 +32,9 @@ final class ClipboardSmartDetector {
             return nil
         }
 
-        // Pre-screen with keyPath detectPatterns(for: [\.number]) which does NOT trigger the iOS paste prompt.
-        let patterns: Set<PartialKeyPath<UIPasteboard.DetectedValues>> = [\.number]
-        let hasNumber: Bool = await withCheckedContinuation { continuation in
-            pasteboard.detectPatterns(for: patterns) { result in
-                switch result {
-                case .success(let matched):
-                    continuation.resume(returning: matched.contains(\.number))
-                case .failure:
-                    continuation.resume(returning: false)
-                }
-            }
-        }
+        // Pre-screen with keyPath detectPatterns(for: [\.number]) off-MainActor so UIKit's
+        // background completion queue never trips Swift 6 MainActor executor assertions.
+        let hasNumber = await Self.detectNumberPattern(in: pasteboard)
         lastInspectedChangeCount = currentCount
         guard hasNumber else { return nil }
 
@@ -94,5 +85,19 @@ final class ClipboardSmartDetector {
 
     func markDismissed(_ entry: DetectedClipboardEntry) {
         dismissedFingerprints.insert("\(lastInspectedChangeCount)|\(entry.rawText.prefix(80))")
+    }
+
+    private nonisolated static func detectNumberPattern(in pasteboard: UIPasteboard) async -> Bool {
+        let patterns: Set<PartialKeyPath<UIPasteboard.DetectedValues>> = [\.number]
+        return await withCheckedContinuation { continuation in
+            pasteboard.detectPatterns(for: patterns) { result in
+                switch result {
+                case .success(let matched):
+                    continuation.resume(returning: matched.contains(\.number))
+                case .failure:
+                    continuation.resume(returning: false)
+                }
+            }
+        }
     }
 }

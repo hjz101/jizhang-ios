@@ -76,14 +76,21 @@ struct BiometricLockOverlay: View {
             return
         }
 
-        context.evaluatePolicy(policy, localizedReason: "验证身份以解锁您的本地账本") { success, evalError in
-            Task { @MainActor in
+        Task {
+            do {
+                let success = try await context.evaluatePolicy(
+                    policy,
+                    localizedReason: "验证身份以解锁您的本地账本"
+                )
                 isAuthenticating = false
                 if success {
                     onUnlocked()
                 } else {
-                    authError = evalError?.localizedDescription ?? "验证未通过，请重试。"
+                    authError = "验证未通过，请重试。"
                 }
+            } catch {
+                isAuthenticating = false
+                authError = error.localizedDescription
             }
         }
     }

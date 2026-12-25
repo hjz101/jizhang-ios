@@ -53,11 +53,7 @@ final class VoiceDictationController {
     }
 
     private func requestPermissions() async -> Bool {
-        let speechStatus = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { status in
-                continuation.resume(returning: status)
-            }
-        }
+        let speechStatus = await Self.requestSpeechAuthorization()
         guard speechStatus == .authorized else {
             errorMessage = "未获得语音识别权限，请在系统设置中开启「语音识别」。"
             return false
@@ -100,9 +96,7 @@ final class VoiceDictationController {
             let inputNode = audioEngine.inputNode
             let recordingFormat = inputNode.outputFormat(forBus: 0)
             inputNode.removeTap(onBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
-                request.append(buffer)
-                let power = Self.rmsLevel(from: buffer)
+            Self.installAudioTap(on: inputNode, format: recordingFormat, request: request) { [weak self] power in
                 Task { @MainActor [weak self] in
                     self?.normalizedLevel = power
                 }
@@ -112,22 +106,20 @@ final class VoiceDictationController {
             try audioEngine.start()
             isRecording = true
 
-            recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            recognitionTask = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] text, isFinal, errorCode, errorMessage in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if let result {
-                        let text = result.bestTranscription.formattedString
+                    if let text {
                         self.transcript = text
                         onTranscriptUpdate(text)
-                        if result.isFinal {
+                        if isFinal {
                             self.stopListening()
                         }
                     }
-                    if let error, self.isRecording {
-                        let nsError = error as NSError
+                    if let errorCode, self.isRecording {
                         // Ignore benign cancellation codes when user manually stops.
-                        if nsError.code != 216 && nsError.code != 1110 {
-                            self.errorMessage = "语音识别中断：\(error.localizedDescription)"
+                        if errorCode != 216 && errorCode != 1110 {
+                            self.errorMessage = "语音识别中断：\(errorMessage ?? "未知错误")"
                         }
                         self.stopListening()
                     }
@@ -136,6 +128,41 @@ final class VoiceDictationController {
         } catch {
             errorMessage = "无法启动麦克风录音：\(error.localizedDescription)"
             stopListening()
+        }
+    }
+
+    // MARK: - Nonisolated system callbacks (avoid Swift 6 MainActor executor crash on audio/speech queues)
+
+    private nonisolated static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status)
+            }
+        }
+    }
+
+    private nonisolated static func installAudioTap(
+        on inputNode: AVAudioInputNode,
+        format: AVAudioFormat,
+        request: SFSpeechAudioBufferRecognitionRequest,
+        onLevel: @escaping @Sendable (Double) -> Void
+    ) {
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            request.append(buffer)
+            onLevel(rmsLevel(from: buffer))
+        }
+    }
+
+    private nonisolated static func startRecognitionTask(
+        recognizer: SFSpeechRecognizer,
+        request: SFSpeechAudioBufferRecognitionRequest,
+        onEvent: @escaping @Sendable (String?, Bool, Int?, String?) -> Void
+    ) -> SFSpeechRecognitionTask {
+        recognizer.recognitionTask(with: request) { result, error in
+            let text = result?.bestTranscription.formattedString
+            let isFinal = result?.isFinal ?? false
+            let nsError = error as NSError?
+            onEvent(text, isFinal, nsError?.code, nsError?.localizedDescription)
         }
     }
 
