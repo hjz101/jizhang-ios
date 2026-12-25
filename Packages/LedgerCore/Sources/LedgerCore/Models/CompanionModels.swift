@@ -69,7 +69,7 @@ public enum CompanionPersona: String, Codable, Sendable, CaseIterable, Identifia
 
     public var systemImage: String {
         switch self {
-        case .sharpTongue: "bolt.bubble.fill"
+        case .sharpTongue: "bolt.fill"
         case .warmCoach: "heart.text.square.fill"
         case .rationalCFO: "chart.line.uptrend.xyaxis"
         }
