@@ -48,6 +48,8 @@ final class AppEnvironment {
     let externalBackupCoordinator: ExternalBackupCoordinator
     let secretStore: any SecretStore
     let syncSecretStore: any SecretStore
+    let syncE2EESecretStore: any SecretStore
+    private var autoSyncDebounceTask: Task<Void, Never>?
 
     private(set) var localUserID: UUID
     var activeLedgerID: UUID {
@@ -236,6 +238,7 @@ final class AppEnvironment {
     private(set) var exchangeRateRepository: ExchangeRateRepository
     private(set) var installmentPlanRepository: InstallmentPlanRepository
     private(set) var wealthRepository: WealthRepository
+    private(set) var coupleSplitRepository: CoupleSplitRepository
     private(set) var companionEngine: CompanionCommentaryEngine
     private(set) var smartEntryCoordinator: SmartEntryCoordinator
 
@@ -265,11 +268,16 @@ final class AppEnvironment {
         syncSecretStore: any SecretStore = KeychainSecretStore(
             service: "com.local.jizhang.sync",
             account: "sync_token"
+        ),
+        syncE2EESecretStore: any SecretStore = KeychainSecretStore(
+            service: "com.local.jizhang.sync",
+            account: "e2ee_passphrase"
         )
     ) throws {
         self.userDefaults = userDefaults
         self.secretStore = secretStore
         self.syncSecretStore = syncSecretStore
+        self.syncE2EESecretStore = syncE2EESecretStore
 
         let paths = try Self.sharedDatabasePaths()
         self.databaseURL = paths.databaseURL
@@ -400,6 +408,7 @@ final class AppEnvironment {
         self.exchangeRateRepository = ExchangeRateRepository(database: db)
         self.installmentPlanRepository = InstallmentPlanRepository(database: db)
         self.wealthRepository = WealthRepository(database: db)
+        self.coupleSplitRepository = CoupleSplitRepository(database: db)
         self.companionEngine = CompanionCommentaryEngine()
         self.smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: db,
@@ -485,10 +494,35 @@ final class AppEnvironment {
         userDefaults.set(max(stored, timestampMs), forKey: Keys.lastMutationAtMs)
     }
 
-    func notifyMutation() {
+    func notifyMutation(triggerAutoSync: Bool = true) {
         refreshToken &+= 1
         let nowMs = Int64((Date().timeIntervalSince1970 * 1000).rounded())
         lastMutationAtMs = max(nowMs, lastMutationAtMs)
+        if triggerAutoSync {
+            scheduleAutoCloudSyncIfEnabled()
+        }
+    }
+
+    func scheduleAutoCloudSyncIfEnabled() {
+        guard cloudSyncConfiguration.isEnabled,
+              !cloudSyncConfiguration.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !cloudSyncConfiguration.roomCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        autoSyncDebounceTask?.cancel()
+        let ledgerID = activeLedgerID
+        let adapter = makeHTTPSyncAdapter()
+        let engine = syncEngine
+        autoSyncDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            if let summary = try? await engine.sync(ledgerID: ledgerID, adapter: adapter),
+               summary.appliedCount > 0 {
+                await MainActor.run {
+                    self?.notifyMutation(triggerAutoSync: false)
+                }
+            }
+        }
     }
 
     func retryOpenDatabase() throws {
@@ -579,6 +613,7 @@ final class AppEnvironment {
         exchangeRateRepository = ExchangeRateRepository(database: newDB)
         installmentPlanRepository = InstallmentPlanRepository(database: newDB)
         wealthRepository = WealthRepository(database: newDB)
+        coupleSplitRepository = CoupleSplitRepository(database: newDB)
         companionEngine = CompanionCommentaryEngine()
         smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: newDB,
@@ -631,10 +666,24 @@ final class AppEnvironment {
         try syncSecretStore.deleteAPIKey()
     }
 
+    func saveSyncE2EEPassphrase(_ passphrase: String) throws {
+        try syncE2EESecretStore.saveAPIKey(passphrase)
+    }
+
+    func hasSyncE2EEPassphrase() -> Bool {
+        guard let existing = try? syncE2EESecretStore.loadAPIKey() else { return false }
+        return !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func clearSyncE2EEPassphrase() throws {
+        try syncE2EESecretStore.deleteAPIKey()
+    }
+
     func makeHTTPSyncAdapter(configuration override: CloudSyncConfiguration? = nil) -> HTTPSyncAdapter {
         HTTPSyncAdapter(
             configuration: override ?? cloudSyncConfiguration,
             secretStore: syncSecretStore,
+            e2eeSecretStore: syncE2EESecretStore,
             httpTransport: URLSessionHTTPTransport()
         )
     }

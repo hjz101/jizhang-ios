@@ -379,6 +379,7 @@ import Testing
     }
     #expect(upgradedMigrations == [
         "v10_wealth_engine",
+        "v11_couple_splits",
         "v1_initial_schema",
         "v2_external_unique_per_ledger",
         "v3_phase2_inbox_and_column_templates",

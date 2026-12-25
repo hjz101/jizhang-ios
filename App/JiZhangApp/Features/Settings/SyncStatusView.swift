@@ -34,6 +34,9 @@ struct SyncStatusView: View {
     @State private var cloudSharedLedgerID = ""
     @State private var tokenInput = ""
     @State private var hasSavedToken = false
+    @State private var e2eeEnabled = false
+    @State private var e2eePassphraseInput = ""
+    @State private var hasSavedE2EEPassphrase = false
     @State private var isCloudSyncing = false
     @State private var isTestingHealth = false
     @State private var lastSyncDetail: String?
@@ -56,6 +59,8 @@ struct SyncStatusView: View {
             ScrollView {
                 LazyVStack(spacing: 14) {
                     statusOverviewCard
+
+                    coupleSplitEntryCard
 
                     cloudSyncCard
 
@@ -140,7 +145,9 @@ struct SyncStatusView: View {
                     statusRow(
                         label: "同步适配器",
                         value: environment.cloudSyncConfiguration.isEnabled
-                            ? "HTTPSyncAdapter · 自建云端中继（已开启）"
+                            ? (environment.cloudSyncConfiguration.isE2EEEnabled
+                                ? "HTTPSyncAdapter · E2EE 零知识加密同步"
+                                : "HTTPSyncAdapter · 自建云端中继（已开启）")
                             : "LocalOnlySyncAdapter · 100% 本地离线，零网络请求",
                         monospaced: false
                     )
@@ -177,6 +184,38 @@ struct SyncStatusView: View {
             }
             .cardContainerStyle(padding: 16, cornerRadius: 22)
         }
+    }
+
+    private var coupleSplitEntryCard: some View {
+        NavigationLink {
+            CoupleSplitCenterView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "heart.text.square.fill")
+                    .font(.title3)
+                    .foregroundStyle(.pink)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Color.pink.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("情侣 / 合租共享分账结算中心")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("支持 AA 均摊、按收入比例分摊、单方垫付与月底一键结清平账")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .liquidGlassTintedCard(tint: .pink, padding: 14, cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
     }
 
     private var cloudSyncCard: some View {
@@ -286,6 +325,66 @@ struct SyncStatusView: View {
                             .padding(.vertical, 10)
                             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.red.opacity(0.12)))
                             .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Divider().opacity(0.45)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("端到端零知识加密（E2EE · AES-256-GCM）", isOn: $e2eeEnabled)
+                        .font(.subheadline.weight(.medium))
+                        .tint(.green)
+                        .onChange(of: e2eeEnabled) { _, _ in
+                            persistCloudConfigDraft()
+                        }
+
+                    if e2eeEnabled {
+                        HStack {
+                            Text("房间加密口令（双方一致，绝不上传服务器）")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if hasSavedE2EEPassphrase {
+                                Text("已加密保存")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.green.opacity(0.14)))
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            SecureField(hasSavedE2EEPassphrase ? "输入新口令以覆盖" : "设置双方共享的加密口令", text: $e2eePassphraseInput)
+                                .font(.subheadline.monospaced())
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.06)))
+
+                            Button("保存") {
+                                saveE2EEPassphrase()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.green))
+                            .buttonStyle(.plain)
+                            .disabled(e2eePassphraseInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                            if hasSavedE2EEPassphrase {
+                                Button("清除") {
+                                    clearE2EEPassphrase()
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.red.opacity(0.12)))
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                 }
@@ -842,7 +941,9 @@ struct SyncStatusView: View {
         cloudBaseURL = cfg.baseURL
         cloudRoomCode = cfg.roomCode
         cloudSharedLedgerID = cfg.sharedLedgerID
+        e2eeEnabled = cfg.isE2EEEnabled
         hasSavedToken = environment.hasSyncAuthToken()
+        hasSavedE2EEPassphrase = environment.hasSyncE2EEPassphrase()
     }
 
     private func persistCloudConfigDraft() {
@@ -851,7 +952,34 @@ struct SyncStatusView: View {
         updated.baseURL = cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.roomCode = cloudRoomCode.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.sharedLedgerID = cloudSharedLedgerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.isE2EEEnabled = e2eeEnabled
         environment.cloudSyncConfiguration = updated
+    }
+
+    private func saveE2EEPassphrase() {
+        let trimmed = e2eePassphraseInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            try environment.saveSyncE2EEPassphrase(trimmed)
+            e2eePassphraseInput = ""
+            hasSavedE2EEPassphrase = true
+            errorMessage = nil
+            statusMessage = "端到端加密口令已写入系统钥匙串（云端全程仅见密文）。"
+        } catch {
+            errorMessage = friendlyAppError(error)
+        }
+    }
+
+    private func clearE2EEPassphrase() {
+        do {
+            try environment.clearSyncE2EEPassphrase()
+            e2eePassphraseInput = ""
+            hasSavedE2EEPassphrase = false
+            statusMessage = "已清除本地端到端加密口令。"
+            errorMessage = nil
+        } catch {
+            errorMessage = friendlyAppError(error)
+        }
     }
 
     private func saveToken() {

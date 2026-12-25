@@ -1106,6 +1106,47 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        // Phase 10 (v2.0 M2): Couple / roommate shared split ledger & settlement history.
+        migrator.registerMigration("v11_couple_splits") { db in
+            try db.execute(sql: """
+                CREATE TABLE shared_split_entries (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    title TEXT NOT NULL,
+                    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    paid_by TEXT NOT NULL CHECK (paid_by IN ('me', 'partner')),
+                    split_rule TEXT NOT NULL CHECK (split_rule IN ('equal_50_50', 'ratio_custom', 'full_for_partner', 'full_for_me')),
+                    my_share_bps INTEGER NOT NULL DEFAULT 5000 CHECK (my_share_bps BETWEEN 0 AND 10000),
+                    linked_transaction_id TEXT NULL REFERENCES transactions(id),
+                    is_settled INTEGER NOT NULL DEFAULT 0 CHECK (is_settled IN (0, 1)),
+                    settled_at INTEGER NULL,
+                    occurred_at INTEGER NOT NULL,
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_shared_split_entries_ledger_settled
+                    ON shared_split_entries(ledger_id, is_settled, occurred_at DESC);
+
+                CREATE TABLE shared_settlement_records (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    from_party TEXT NOT NULL CHECK (from_party IN ('me', 'partner')),
+                    to_party TEXT NOT NULL CHECK (to_party IN ('me', 'partner')),
+                    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    settled_entry_count INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NULL,
+                    settled_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_shared_settlement_records_ledger_time
+                    ON shared_settlement_records(ledger_id, settled_at DESC);
+                """)
+        }
+
         return migrator
     }
 }

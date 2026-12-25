@@ -11,19 +11,23 @@ public struct CloudSyncConfiguration: Codable, Sendable, Equatable {
     public var deviceID: String
     /// Optional shared ledger UUID copied from a partner invite so a second device can pull & join it.
     public var sharedLedgerID: String
+    /// When true, encrypts every OutboxChange.payloadJSON client-side with AES-256-GCM before pushing.
+    public var isE2EEEnabled: Bool
 
     public init(
         isEnabled: Bool = false,
         baseURL: String = "",
         roomCode: String = "",
         deviceID: String = UUID().uuidString,
-        sharedLedgerID: String = ""
+        sharedLedgerID: String = "",
+        isE2EEEnabled: Bool = false
     ) {
         self.isEnabled = isEnabled
         self.baseURL = baseURL
         self.roomCode = roomCode
         self.deviceID = deviceID
         self.sharedLedgerID = sharedLedgerID
+        self.isE2EEEnabled = isE2EEEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -33,6 +37,7 @@ public struct CloudSyncConfiguration: Codable, Sendable, Equatable {
         self.roomCode = try container.decodeIfPresent(String.self, forKey: .roomCode) ?? ""
         self.deviceID = try container.decodeIfPresent(String.self, forKey: .deviceID) ?? UUID().uuidString
         self.sharedLedgerID = try container.decodeIfPresent(String.self, forKey: .sharedLedgerID) ?? ""
+        self.isE2EEEnabled = try container.decodeIfPresent(Bool.self, forKey: .isE2EEEnabled) ?? false
     }
 }
 
@@ -41,6 +46,10 @@ public enum HTTPSyncError: Error, LocalizedError, Sendable, Equatable {
     case invalidEndpointURL
     case missingRoomCode
     case missingAuthToken
+    case missingE2EEPassphrase
+    case e2eeEncryptionFailed
+    case e2eeDecryptionFailed
+    case e2eePassphraseRequiredForEncryptedData
     case httpStatus(Int, String)
     case invalidResponse
 
@@ -54,6 +63,14 @@ public enum HTTPSyncError: Error, LocalizedError, Sendable, Equatable {
             "请填写同步空间 / 共享邀请码。"
         case .missingAuthToken:
             "公网同步地址必须配置访问令牌（Token）。"
+        case .missingE2EEPassphrase:
+            "已开启端到端加密（E2EE），请先设置房间加密口令。"
+        case .e2eeEncryptionFailed:
+            "本地端到端加密失败，已中止上传。"
+        case .e2eeDecryptionFailed:
+            "远端数据解密失败：加密口令不匹配，或服务器返回了未经加密的异常数据。"
+        case .e2eePassphraseRequiredForEncryptedData:
+            "检测到远端数据已启用端到端加密，请开启 E2EE 开关并输入正确的房间口令。"
         case .httpStatus(let code, let body):
             "同步服务返回 HTTP \(code)：\(body)"
         case .invalidResponse:
@@ -68,6 +85,7 @@ public struct HTTPSyncAdapter: SyncAdapter {
 
     private let configuration: CloudSyncConfiguration
     private let secretStore: any SecretStore
+    private let e2eeSecretStore: (any SecretStore)?
     private let httpTransport: any HTTPTransport
     private static let requestTimeoutSeconds: TimeInterval = 20
 
@@ -122,10 +140,12 @@ public struct HTTPSyncAdapter: SyncAdapter {
     public init(
         configuration: CloudSyncConfiguration,
         secretStore: any SecretStore,
+        e2eeSecretStore: (any SecretStore)? = nil,
         httpTransport: any HTTPTransport
     ) {
         self.configuration = configuration
         self.secretStore = secretStore
+        self.e2eeSecretStore = e2eeSecretStore
         self.httpTransport = httpTransport
     }
 
@@ -137,11 +157,27 @@ public struct HTTPSyncAdapter: SyncAdapter {
             return SyncPushResult(acknowledgedChangeIDs: [], newCursor: nil)
         }
         let (endpoint, token, room) = try resolveEndpointAndAuth(path: "/v1/sync/push")
+        let outboundChanges: [OutboxChange]
+        if configuration.isE2EEEnabled {
+            let passphrase = try resolveE2EEPassphrase()
+            outboundChanges = try changes.map { change in
+                var copy = change
+                copy.payloadJSON = try SyncPayloadCrypto.encrypt(
+                    change.payloadJSON,
+                    passphrase: passphrase,
+                    roomCode: room
+                )
+                return copy
+            }
+        } else {
+            outboundChanges = changes
+        }
+
         let body = PushRequestBody(
             roomCode: room,
             ledgerID: ledgerID.uuidString,
             deviceID: configuration.deviceID,
-            changes: changes
+            changes: outboundChanges
         )
         let data = try await sendJSON(to: endpoint, token: token, roomCode: room, body: body)
         guard let decoded = try? JSONDecoder().decode(PushResponseBody.self, from: data) else {
@@ -158,6 +194,8 @@ public struct HTTPSyncAdapter: SyncAdapter {
             throw HTTPSyncError.disabled
         }
         let (endpoint, token, room) = try resolveEndpointAndAuth(path: "/v1/sync/pull")
+        let passphrase: String? = configuration.isE2EEEnabled ? try resolveE2EEPassphrase() : nil
+
         let body = PullRequestBody(
             roomCode: room,
             ledgerID: ledgerID.uuidString,
@@ -168,10 +206,37 @@ public struct HTTPSyncAdapter: SyncAdapter {
         guard let decoded = try? JSONDecoder().decode(PullResponseBody.self, from: data) else {
             throw HTTPSyncError.invalidResponse
         }
+
+        let resolvedChanges: [OutboxChange] = try decoded.remoteChanges.map { change in
+            var copy = change
+            if let passphrase {
+                // Anti-downgrade: when E2EE is enabled, reject plaintext payloads from relay.
+                guard SyncPayloadCrypto.isEncrypted(change.payloadJSON) else {
+                    throw HTTPSyncError.e2eeDecryptionFailed
+                }
+                copy.payloadJSON = try SyncPayloadCrypto.decrypt(
+                    change.payloadJSON,
+                    passphrase: passphrase,
+                    roomCode: room
+                )
+            } else if SyncPayloadCrypto.isEncrypted(change.payloadJSON) {
+                throw HTTPSyncError.e2eePassphraseRequiredForEncryptedData
+            }
+            return copy
+        }
+
         return SyncPullResult(
-            remoteChanges: decoded.remoteChanges,
+            remoteChanges: resolvedChanges,
             nextCursor: decoded.nextCursor
         )
+    }
+
+    private func resolveE2EEPassphrase() throws -> String {
+        let raw = ((try? e2eeSecretStore?.loadAPIKey()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else {
+            throw HTTPSyncError.missingE2EEPassphrase
+        }
+        return raw
     }
 
     public func healthCheck() async throws -> String {
