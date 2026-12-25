@@ -16,6 +16,7 @@ struct RootTabView: View {
     @State private var showVoiceEntrySheet = false
     @State private var showReceiptScannerSheet = false
     @State private var showPendingInboxSheet = false
+    @State private var showOnboardingSheet = false
     @State private var activeStagedImportURL: URL?
     @State private var didAutoLaunchQuickEntry = false
     @State private var showRecoveryBackupSheet = false
@@ -314,6 +315,9 @@ struct RootTabView: View {
         .sheet(isPresented: $showReceiptScannerSheet) {
             ReceiptScannerSheet(onSaved: nil)
         }
+        .sheet(isPresented: $showOnboardingSheet) {
+            OnboardingGuideSheet()
+        }
         .sheet(isPresented: $showSavingGoalsSheet) {
             NavigationStack {
                 SavingGoalsView()
@@ -349,6 +353,17 @@ struct RootTabView: View {
             consumePendingOpenReflections()
             presentPendingWorkLogIfReady()
             presentPendingReflectionsIfReady()
+            if !environment.hasCompletedOnboarding {
+                let regularAccounts = (try? environment.accountRepository.listAccountBalances(
+                    ledgerID: environment.activeLedgerID,
+                    includeArchived: false
+                ))?.map(\.account).filter { $0.type != .receivable } ?? []
+                if regularAccounts.isEmpty {
+                    showOnboardingSheet = true
+                } else {
+                    environment.hasCompletedOnboarding = true
+                }
+            }
             if !didAutoLaunchQuickEntry && environment.launchToQuickEntry {
                 didAutoLaunchQuickEntry = true
                 if stagedImportContext == nil && workLogLaunchContext == nil && !showReflectionsSheet {

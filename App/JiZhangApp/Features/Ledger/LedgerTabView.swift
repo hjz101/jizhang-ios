@@ -594,33 +594,62 @@ struct LedgerTabView: View {
                 .opacity(0.6)
 
             ForEach(Array(group.items.enumerated()), id: \.element.id) { index, detail in
-                HStack(spacing: 0) {
-                    if isBatchSelecting {
-                        let isChecked = selectedBatchIDs.contains(detail.id)
-                        Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
-                            .font(.title3)
-                            .foregroundStyle(isChecked ? environment.themeAccent.accentColor(for: colorScheme) : .secondary)
-                            .padding(.leading, 12)
-                    }
+                let canEditRow = detail.transaction.kind != .reimbursementSettlement
+                    && (detail.transaction.kind != .salaryCredit || detail.transaction.salaryRecordID != nil)
+                let canDuplicateRow = detail.transaction.kind == .expense
+                    || detail.transaction.kind == .income
+                    || detail.transaction.kind == .transfer
 
-                    TransactionRowView(
-                        detail: detail,
-                        categoriesByID: categoriesByID,
-                        accountsByID: accountsByID,
-                        lifeRate: cockpitDashboard?.lifeRate,
-                        displayInLifeHours: environment.displayInLifeHours
-                    )
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if isBatchSelecting {
-                        if selectedBatchIDs.contains(detail.id) {
-                            selectedBatchIDs.remove(detail.id)
-                        } else {
-                            selectedBatchIDs.insert(detail.id)
+                SwipeableTransactionRow(
+                    isSwipeEnabled: !isBatchSelecting,
+                    canEdit: canEditRow,
+                    canDuplicate: canDuplicateRow,
+                    onDuplicate: {
+                        duplicateTransactionAsToday(detail)
+                    },
+                    onEdit: {
+                        if detail.transaction.kind == .salaryCredit, let recordID = detail.transaction.salaryRecordID {
+                            salaryEditContext = SalaryEditContext(recordID: recordID)
+                        } else if detail.transaction.kind != .reimbursementSettlement {
+                            onOpenQuickEntry(Self.entryMode(for: detail.transaction.kind), nil, nil, detail)
                         }
-                    } else {
-                        inspectedDetail = detail
+                    },
+                    onDelete: {
+                        if detail.transaction.kind == .salaryCredit && detail.transaction.salaryRecordID != nil {
+                            pendingSalaryDeleteDetail = detail
+                        } else {
+                            deleteTransaction(detail)
+                        }
+                    }
+                ) {
+                    HStack(spacing: 0) {
+                        if isBatchSelecting {
+                            let isChecked = selectedBatchIDs.contains(detail.id)
+                            Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(isChecked ? environment.themeAccent.accentColor(for: colorScheme) : .secondary)
+                                .padding(.leading, 12)
+                        }
+
+                        TransactionRowView(
+                            detail: detail,
+                            categoriesByID: categoriesByID,
+                            accountsByID: accountsByID,
+                            lifeRate: cockpitDashboard?.lifeRate,
+                            displayInLifeHours: environment.displayInLifeHours
+                        )
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if isBatchSelecting {
+                            if selectedBatchIDs.contains(detail.id) {
+                                selectedBatchIDs.remove(detail.id)
+                            } else {
+                                selectedBatchIDs.insert(detail.id)
+                            }
+                        } else {
+                            inspectedDetail = detail
+                        }
                     }
                 }
                 .contextMenu {

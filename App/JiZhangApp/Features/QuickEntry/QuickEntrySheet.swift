@@ -61,6 +61,8 @@ struct QuickEntrySheet: View {
     @State private var selectedAccountID: UUID?
     @State private var toAccountID: UUID?
     @State private var selectedEntryCurrencyCode: String = "CNY"
+    @State private var quickTemplates: [QuickEntryTemplate] = QuickEntryTemplateStore.load()
+    @State private var autoRuleHint: String?
     @State private var selectedTags: [String] = []
     @State private var newTagInput: String = ""
     @State private var recentTags: [String] = []
@@ -576,6 +578,18 @@ struct QuickEntrySheet: View {
 
                 categoryGrid(orderedExpenseCategories, isExpense: true)
 
+                if editingDetail == nil {
+                    quickTemplatesBar
+                }
+
+                if let autoRuleHint {
+                    Label(autoRuleHint, systemImage: "wand.and.stars")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(environment.themeAccent.accentColor(for: colorScheme))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 4)
+                }
+
                 spendIntentPickerBar
 
                 if !merchantSuggestions.isEmpty {
@@ -649,6 +663,9 @@ struct QuickEntrySheet: View {
                     dateRow
                     Divider().padding(.leading, 14)
                     textInputRow(label: "商户", icon: "storefront", placeholder: "可选", text: $merchant, focus: .merchant)
+                        .onChange(of: merchant) { _, newValue in
+                            applyLiveMerchantAutoRule(for: newValue)
+                        }
                     Divider().padding(.leading, 14)
                     textInputRow(label: "备注", icon: "note.text", placeholder: "可选", text: $note, focus: .note)
                     Divider().padding(.leading, 14)
@@ -806,6 +823,9 @@ struct QuickEntrySheet: View {
                 if isEditing {
                     Divider().padding(.leading, 14)
                     textInputRow(label: "商户", icon: "storefront", placeholder: "可选", text: $merchant, focus: .merchant)
+                        .onChange(of: merchant) { _, newValue in
+                            applyLiveMerchantAutoRule(for: newValue)
+                        }
                 }
                 Divider().padding(.leading, 14)
                 textInputRow(label: "备注", icon: "note.text", placeholder: "可选", text: $note)
@@ -2007,6 +2027,130 @@ struct QuickEntrySheet: View {
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 46)
+    }
+
+    private var quickTemplatesBar: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("1-Tap 快捷模板")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    saveCurrentAsTemplate()
+                } label: {
+                    Text("+ 存当前为模板")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(accent)
+                }
+                .buttonStyle(.plain)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(quickTemplates) { tpl in
+                        Button {
+                            applyQuickTemplate(tpl)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(tpl.title)
+                                    .font(.caption.weight(.semibold))
+                                Text(Money.format(tpl.amountMinor, currencyCode: currencyCode))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.055)))
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                quickTemplates.removeAll { $0.id == tpl.id }
+                                QuickEntryTemplateStore.save(quickTemplates)
+                            } label: {
+                                Label("删除模板", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyQuickTemplate(_ template: QuickEntryTemplate) {
+        expression = Self.plainAmount(from: template.amountMinor)
+        merchant = template.merchant
+        selectedSpendIntent = template.spendIntent
+        if let catID = template.categoryID,
+           orderedExpenseCategories.contains(where: { $0.id == catID }) {
+            selectedCategoryID = catID
+        } else if let hint = template.categoryHint,
+                  let matchedCat = orderedExpenseCategories.first(where: { $0.name.contains(hint) }) {
+            selectedCategoryID = matchedCat.id
+        }
+        if let accID = template.accountID,
+           regularAccounts.contains(where: { $0.id == accID }) {
+            selectedAccountID = accID
+        }
+        statusBanner = "已套用模板「\(template.title)」，点右下角保存即可入账"
+    }
+
+    private func saveCurrentAsTemplate() {
+        guard case .success(let minor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true),
+              minor > 0 else {
+            errorMessage = "先输入金额，再存为快捷模板"
+            return
+        }
+        let catName = orderedExpenseCategories.first(where: { $0.id == selectedCategoryID })?.name
+        let title = merchant.nonEmpty ?? catName ?? "快捷记账"
+        let template = QuickEntryTemplate(
+            title: String(title.prefix(8)),
+            amountMinor: minor,
+            merchant: merchant.nonEmpty ?? title,
+            categoryID: selectedCategoryID,
+            categoryHint: catName,
+            accountID: selectedAccountID,
+            spendIntent: selectedSpendIntent
+        )
+        quickTemplates.insert(template, at: 0)
+        if quickTemplates.count > 12 {
+            quickTemplates = Array(quickTemplates.prefix(12))
+        }
+        QuickEntryTemplateStore.save(quickTemplates)
+        statusBanner = "已保存快捷模板「\(template.title)」"
+    }
+
+    private func applyLiveMerchantAutoRule(for merchantText: String) {
+        guard editingDetail == nil, mode == .expense || mode == .income else { return }
+        let trimmed = merchantText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, let ledgerID = activeLedger?.id else {
+            autoRuleHint = nil
+            return
+        }
+        let dir: CategoryDirection = mode == .income ? .income : .expense
+        guard let match = try? environment.merchantRuleRepository.match(
+            ledgerID: ledgerID,
+            merchant: trimmed,
+            itemDescription: note,
+            direction: dir
+        ) else {
+            autoRuleHint = nil
+            return
+        }
+        selectedCategoryID = match.categoryID
+        if let accID = match.defaultAccountID, regularAccounts.contains(where: { $0.id == accID }) {
+            selectedAccountID = accID
+        }
+        if mode == .expense, let intent = match.defaultSpendIntent {
+            selectedSpendIntent = intent
+        }
+        let catName = (mode == .income ? incomeCategories : orderedExpenseCategories)
+            .first(where: { $0.id == match.categoryID })?.name ?? "已匹配分类"
+        let intentSuffix = (mode == .expense ? match.defaultSpendIntent?.displayName : nil).map { " · \($0)" } ?? ""
+        autoRuleHint = "已按规则自动归类：\(catName)\(intentSuffix)"
     }
 
     private var tagsEditorRow: some View {

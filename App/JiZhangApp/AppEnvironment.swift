@@ -34,6 +34,7 @@ final class AppEnvironment {
         nonisolated static let billReminderEnabled = "jizhang.app.billReminderEnabled"
         nonisolated static let billReminderDaysBefore = "jizhang.app.billReminderDaysBefore"
         nonisolated static let clipboardDetectionEnabled = "jizhang.app.clipboardDetectionEnabled"
+        nonisolated static let hasCompletedOnboarding = "jizhang.app.hasCompletedOnboarding"
     }
 
     private let userDefaults: UserDefaults
@@ -184,6 +185,11 @@ final class AppEnvironment {
             userDefaults.set(clipboardDetectionEnabled, forKey: Keys.clipboardDetectionEnabled)
         }
     }
+    var hasCompletedOnboarding: Bool {
+        didSet {
+            userDefaults.set(hasCompletedOnboarding, forKey: Keys.hasCompletedOnboarding)
+        }
+    }
     var latestCompanionCommentary: CompanionCommentary?
     var latestAutoPostSummary: String?
     private(set) var pendingStagedImportURL: URL?
@@ -318,6 +324,7 @@ final class AppEnvironment {
         } else {
             self.clipboardDetectionEnabled = userDefaults.bool(forKey: Keys.clipboardDetectionEnabled)
         }
+        self.hasCompletedOnboarding = userDefaults.bool(forKey: Keys.hasCompletedOnboarding)
         StagedBillImportStore.pruneExpired(olderThanHours: 24, userDefaults: userDefaults)
         self.pendingStagedImportURL = StagedBillImportStore.loadPendingURL(userDefaults: userDefaults)
         self.lastMutationAtMs = storedMutationAtMs

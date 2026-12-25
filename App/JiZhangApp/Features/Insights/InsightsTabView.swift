@@ -6,6 +6,22 @@ struct InsightsTabView: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
 
+    private enum InsightsSection: String, CaseIterable, Identifiable {
+        case overview
+        case habits
+        case planning
+
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .overview: "收支总览"
+            case .habits: "习惯与工时"
+            case .planning: "规划与资产"
+            }
+        }
+    }
+
+    @State private var selectedSection: InsightsSection = .overview
     @State private var selectedYear: Int
     @State private var selectedMonth: Int
     @State private var refundMode: RefundAttributionMode = .byOccurrenceMonth
@@ -88,21 +104,7 @@ struct InsightsTabView: View {
                             shiftMonth(by: delta)
                         }
 
-                        refundModeBar
-
-                        workHoursAllocationCard
-
-                        spendReflectionOverviewCard
-
-                        coolingWishlistOverviewCard
-
-                        savingGoalsOverviewCard
-
-                        deepDiveShortcutsRow
-
-                        if !intentBreakdown.isEmpty {
-                            spendIntentBreakdownCard
-                        }
+                        insightsSectionSwitcher
 
                         if let errorMessage {
                             Text(errorMessage)
@@ -112,34 +114,55 @@ struct InsightsTabView: View {
                                 .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
                         }
 
-                        if let monthlySummary {
-                            summaryCard(monthlySummary)
-                        }
+                        switch selectedSection {
+                        case .overview:
+                            if let monthlySummary {
+                                summaryCard(monthlySummary)
+                            }
 
-                        recurringRadarCard
+                            budgetPaceCard
 
-                        if let monthlyReview {
-                            monthlyReviewCard(monthlyReview)
-                        }
+                            trendChartCard
 
-                        trendChartCard
+                            categoryBreakdownCard
 
-                        categoryBreakdownCard
+                            if let monthlyReview {
+                                monthlyReviewCard(monthlyReview)
+                            }
 
-                        dailyHeatmapCard
+                            if let annualReview {
+                                annualReviewCard(annualReview)
+                            }
 
-                        budgetPaceCard
+                            refundModeBar
 
-                        if let annualReview {
-                            annualReviewCard(annualReview)
-                        }
+                        case .habits:
+                            workHoursAllocationCard
 
-                        if let investmentPnL {
-                            investmentPnLCard(investmentPnL)
-                        }
+                            deepDiveShortcutsRow
 
-                        if activeLedger?.kind == .personal, let annualCompensation {
-                            annualCompensationCard(annualCompensation)
+                            if !intentBreakdown.isEmpty {
+                                spendIntentBreakdownCard
+                            }
+
+                            dailyHeatmapCard
+
+                            spendReflectionOverviewCard
+
+                        case .planning:
+                            savingGoalsOverviewCard
+
+                            coolingWishlistOverviewCard
+
+                            recurringRadarCard
+
+                            if let investmentPnL {
+                                investmentPnLCard(investmentPnL)
+                            }
+
+                            if activeLedger?.kind == .personal, let annualCompensation {
+                                annualCompensationCard(annualCompensation)
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -195,6 +218,37 @@ struct InsightsTabView: View {
             }
             .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)-\(environment.monthlySavingsTargetMinor)-\(selectedYear)-\(selectedMonth)-\(refundMode.rawValue)") {
                 loadData()
+            }
+        }
+    }
+
+    private var insightsSectionSwitcher: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach(InsightsSection.allCases) { section in
+                    let isSelected = selectedSection == section
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            selectedSection = section
+                        }
+                    } label: {
+                        Text(section.title)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .white : .primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(
+                                Capsule().fill(isSelected ? accent.opacity(0.92) : .clear)
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(
+                        isSelected ? .regular.tint(accent).interactive() : .regular.interactive(),
+                        in: .capsule
+                    )
+                }
             }
         }
     }

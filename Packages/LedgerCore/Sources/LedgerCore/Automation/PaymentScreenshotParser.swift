@@ -7,12 +7,16 @@ public enum PaymentScreenshotParser {
         "单号", "订单号", "账单号", "流水号", "商户单号", "交易单号", "参考号", "编号",
         "原价", "商品金额", "订单金额", "手续费", "服务费", "运费"
     ]
+    private static let unpaidStatusKeywords = [
+        "待支付", "待付款", "未支付", "等待付款", "已取消", "交易关闭", "支付失败", "付款失败"
+    ]
     private static let statusHeaders = [
         "支付成功", "付款成功", "交易成功", "转账成功", "充值成功",
-        "退款成功", "已退款", "已支付", "已完成", "收款成功", "已收款", "账单详情", "退款详情"
+        "退款成功", "已退款", "已支付", "已完成", "收款成功", "已收款", "账单详情", "退款详情", "已付款"
     ]
     private static let explicitPlatformMarkers = [
-        "微信支付", "微信零钱", "支付宝", "余额宝", "花呗", "美团支付", "美团月付", "京东支付", "京东白条", "Apple Pay"
+        "微信支付", "微信零钱", "支付宝", "余额宝", "花呗", "美团支付", "美团月付", "美团外卖",
+        "京东支付", "京东白条", "拼多多", "抖音支付", "饿了么", "滴滴出行", "淘宝", "盒马", "山姆", "Apple Pay"
     ]
     private static let methodLabels = [
         "支付方式", "付款方式", "扣款方式", "付款账户", "支付账户", "退款去向", "入账账户"
@@ -29,9 +33,12 @@ public enum PaymentScreenshotParser {
         options: [.caseInsensitive]
     )
     private static let labeledAmountRegex = try! NSRegularExpression(
-        pattern: #"(实付金额|实付款|实际支付|实付|支付金额|付款金额|消费金额|扣款金额|退款金额|收款金额)\s*[：:]?\s*([+\-−])?\s*(人民币|RMB|CNY|¥|￥)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\d|\.\d)\s*(元)?"#,
+        pattern: #"(实付金额|实付款|实际支付|实付|支付金额|付款金额|消费金额|扣款金额|退款金额|收款金额|合计实付|应付金额)\s*[：:]?\s*([+\-−])?\s*(人民币|RMB|CNY|¥|￥)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\d|\.\d)\s*(元)?"#,
         options: [.caseInsensitive]
     )
+    private static let splitPaidLabels: Set<String> = [
+        "实付金额", "实付款", "实际支付", "实付", "支付金额", "付款金额", "合计实付"
+    ]
     private static let embeddedCurrencyRegex = try! NSRegularExpression(
         pattern: #"([+\-−])?\s*(¥|￥|RMB|CNY)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\d|\.\d)"#,
         options: [.caseInsensitive]
@@ -59,6 +66,13 @@ public enum PaymentScreenshotParser {
         guard !normalized.isEmpty else { return nil }
 
         let rawText = normalized.joined(separator: "\n")
+        // Reject unpaid / cancelled / failed order screens so accidental screenshots never double-book.
+        let hasUnpaidMarker = unpaidStatusKeywords.contains(where: { rawText.contains($0) })
+        let hasSuccessHeader = statusHeaders.contains(where: { rawText.contains($0) })
+        if hasUnpaidMarker && !hasSuccessHeader {
+            return nil
+        }
+
         let hasStatusHeader = normalized.contains { line in
             statusHeaders.contains(where: { line.contains($0) })
         }
@@ -123,6 +137,24 @@ public enum PaymentScreenshotParser {
         }
 
         for (index, line) in lines.enumerated() {
+            let trimmedLabel = line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ":：")))
+            if splitPaidLabels.contains(trimmedLabel), index + 1 < lines.count {
+                let nextLine = lines[index + 1]
+                let nextRange = NSRange(nextLine.startIndex..<nextLine.endIndex, in: nextLine)
+                if let match = standaloneAmountRegex.firstMatch(in: nextLine, options: [], range: nextRange),
+                   let rawNumber = captureGroup(3, in: match, text: nextLine),
+                   let minor = parsePositiveMinor(rawNumber) {
+                    let sign = captureGroup(1, in: match, text: nextLine)
+                    consider(AmountCandidate(
+                        lineIndex: index + 1,
+                        minorUnits: minor,
+                        isPositiveExplicit: sign == "+",
+                        score: 122
+                    ))
+                    continue
+                }
+            }
+
             if isIgnoredAmountLine(line) || line.contains("%") {
                 continue
             }

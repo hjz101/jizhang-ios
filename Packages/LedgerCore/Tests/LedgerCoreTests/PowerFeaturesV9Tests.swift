@@ -225,6 +225,28 @@ struct PowerFeaturesV9Tests {
         #expect(delResult.skippedCount == 1)
     }
 
+    @Test("PaymentScreenshotParser rejects unpaid orders and parses split-line actual paid amount on Meituan/PDD")
+    func hardenedScreenshotParser() throws {
+        // Unpaid order screen must be rejected
+        let unpaid = PaymentScreenshotParser.parse(lines: ["待支付", "美团外卖", "实付款", "¥36.50"])
+        #expect(unpaid == nil)
+
+        // Split-line 实付款 beats higher 原价 / 商品金额
+        let paid = try #require(PaymentScreenshotParser.parse(lines: [
+            "支付成功",
+            "美团外卖",
+            "商品金额 ¥48.00",
+            "满减优惠 -¥12.00",
+            "实付款",
+            "¥36.00",
+            "支付方式",
+            "微信零钱"
+        ]))
+        #expect(paid.kind == .expense)
+        #expect(paid.amountMinor == 3_600)
+        #expect(paid.confidence >= 80)
+    }
+
     private func countOutbox(in db: DatabaseManager) throws -> Int {
         try db.reader.read { rawDB in
             try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM sync_outbox") ?? 0
