@@ -287,6 +287,21 @@ struct LifeHoursAndCompanionTests {
             )
         )
         #expect(updated.transaction.spendIntent == .social)
+
+        // Search by spendIntent returns exact subset
+        let socialMatches = try txRepo.searchTransactions(
+            ledgerID: ledger.id,
+            filter: TransactionSearchFilter(spendIntent: .social)
+        )
+        #expect(socialMatches.map(\.id) == [smallEssential.id])
+
+        // Manual reflection enqueue & fetchReflection work for small expense without touching sync_outbox
+        #expect(try reflectionRepo.fetchReflection(transactionID: smallEssential.id) == nil)
+        let manual = try #require(try reflectionRepo.enqueueManual(transactionID: smallEssential.id))
+        #expect(try reflectionRepo.fetchReflection(transactionID: smallEssential.id)?.id == manual.id)
+        try reflectionRepo.dismissReflection(transactionID: smallEssential.id)
+        let reactivated = try #require(try reflectionRepo.enqueueManual(transactionID: smallEssential.id))
+        #expect(reactivated.isDismissed == false)
     }
 
     @Test("CompanionCommentaryEngine generates offline 3-persona responses with zero network by default")

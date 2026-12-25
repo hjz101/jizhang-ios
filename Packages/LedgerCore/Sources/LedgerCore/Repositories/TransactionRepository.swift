@@ -1114,6 +1114,10 @@ public struct TransactionRepository: Sendable {
                 clauses.append("t.kind = :kind")
                 argsDict["kind"] = kind.rawValue
             }
+            if let spendIntent = filter.spendIntent {
+                clauses.append("t.spend_intent = :spendIntent")
+                argsDict["spendIntent"] = spendIntent.rawValue
+            }
             if let accountID = filter.accountID {
                 clauses.append("(t.account_id = :accountID OR t.counterparty_account_id = :accountID)")
                 argsDict["accountID"] = accountID.uuidString

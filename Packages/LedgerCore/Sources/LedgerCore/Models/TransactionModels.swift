@@ -657,6 +657,7 @@ public struct UpdateTransactionInput: Sendable, Equatable {
 public struct TransactionSearchFilter: Sendable, Equatable {
     public let query: String?
     public let kind: TransactionKind?
+    public let spendIntent: SpendIntent?
     public let categoryID: UUID?
     public let accountID: UUID?
     public let fromMs: Int64?
@@ -666,6 +667,7 @@ public struct TransactionSearchFilter: Sendable, Equatable {
     public init(
         query: String? = nil,
         kind: TransactionKind? = nil,
+        spendIntent: SpendIntent? = nil,
         categoryID: UUID? = nil,
         accountID: UUID? = nil,
         fromMs: Int64? = nil,
@@ -674,6 +676,7 @@ public struct TransactionSearchFilter: Sendable, Equatable {
     ) {
         self.query = query
         self.kind = kind
+        self.spendIntent = spendIntent
         self.categoryID = categoryID
         self.accountID = accountID
         self.fromMs = fromMs

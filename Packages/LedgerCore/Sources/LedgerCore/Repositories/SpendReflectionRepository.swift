@@ -20,6 +20,52 @@ public struct SpendReflectionRepository: Sendable {
         self.calendar = calendar
     }
 
+    /// Fetches the existing reflection record for a transaction, if any.
+    public func fetchReflection(transactionID: UUID) throws -> SpendReflection? {
+        try database.reader.read { db in
+            try SpendReflection
+                .filter(Column("transaction_id") == transactionID.uuidString)
+                .fetchOne(db)
+        }
+    }
+
+    /// Manually enqueues any non-deleted expense for 7-day reflection (reactivating if previously dismissed).
+    @discardableResult
+    public func enqueueManual(transactionID: UUID) throws -> SpendReflection? {
+        try database.writer.write { db in
+            guard let tx = try Transaction
+                .filter(Column("id") == transactionID.uuidString && Column("deleted_at") == nil)
+                .fetchOne(db),
+                  tx.kind == .expense else {
+                return nil
+            }
+            let nowMs = currentTimestampMs()
+            if var existing = try SpendReflection
+                .filter(Column("transaction_id") == tx.id.uuidString)
+                .fetchOne(db) {
+                if existing.isDismissed {
+                    existing.isDismissed = false
+                    existing.updatedAt = nowMs
+                    try existing.update(db)
+                }
+                return existing
+            }
+            let reflection = SpendReflection(
+                ledgerID: tx.ledgerID,
+                transactionID: tx.id,
+                verdict: nil,
+                dueAt: tx.occurredAt + Self.reflectionDelayMs,
+                reviewedAt: nil,
+                isDismissed: false,
+                note: nil,
+                createdAt: nowMs,
+                updatedAt: nowMs
+            )
+            try reflection.insert(db)
+            return reflection
+        }
+    }
+
     /// Enqueues a 7-day reflection for an expense if it is marked `.impulse` or its net personal spend >= threshold.
     @discardableResult
     public func enqueueIfEligible(
