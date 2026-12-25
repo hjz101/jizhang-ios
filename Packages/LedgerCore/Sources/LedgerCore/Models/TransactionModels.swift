@@ -625,6 +625,54 @@ public struct SettleReimbursementsInput: Sendable, Equatable {
     }
 }
 
+public enum TagCodec {
+    public static let maxTagsPerTransaction = 8
+
+    public static func normalize(_ raw: String) -> String? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        return String(cleaned.prefix(24))
+    }
+
+    public static func encode(_ tags: [String]) -> String? {
+        var seen: Set<String> = []
+        var normalized: [String] = []
+        for raw in tags {
+            guard let tag = normalize(raw) else { continue }
+            let key = tag.lowercased()
+            if seen.insert(key).inserted {
+                normalized.append(tag)
+                if normalized.count >= maxTagsPerTransaction { break }
+            }
+        }
+        guard !normalized.isEmpty,
+              let data = try? JSONEncoder().encode(normalized),
+              let json = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return json
+    }
+
+    public static func decode(_ tagsJSON: String?) -> [String] {
+        guard let tagsJSON, !tagsJSON.isEmpty,
+              let data = tagsJSON.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+}
+
+public extension Transaction {
+    var decodedTags: [String] {
+        TagCodec.decode(tagsJSON)
+    }
+}
+
 public struct UpdateTransactionInput: Sendable, Equatable {
     public let transactionID: UUID
     public let amountMinor: Int64
@@ -636,6 +684,7 @@ public struct UpdateTransactionInput: Sendable, Equatable {
     public let merchant: String?
     public let note: String?
     public let spendIntent: SpendIntent?
+    public let tagsJSON: String?
     public let originalAmountMinor: Int64?
     public let originalCurrencyCode: String?
     public let reimbursableMinor: Int64
@@ -654,6 +703,7 @@ public struct UpdateTransactionInput: Sendable, Equatable {
         merchant: String? = nil,
         note: String? = nil,
         spendIntent: SpendIntent? = nil,
+        tagsJSON: String? = nil,
         originalAmountMinor: Int64? = nil,
         originalCurrencyCode: String? = nil,
         reimbursableMinor: Int64 = 0,
@@ -671,6 +721,7 @@ public struct UpdateTransactionInput: Sendable, Equatable {
         self.merchant = merchant
         self.note = note
         self.spendIntent = spendIntent
+        self.tagsJSON = tagsJSON
         self.originalAmountMinor = originalAmountMinor
         self.originalCurrencyCode = originalCurrencyCode
         self.reimbursableMinor = reimbursableMinor
@@ -680,10 +731,21 @@ public struct UpdateTransactionInput: Sendable, Equatable {
     }
 }
 
+public struct BatchDeleteResult: Sendable, Equatable {
+    public let deletedCount: Int
+    public let skippedCount: Int
+
+    public init(deletedCount: Int, skippedCount: Int) {
+        self.deletedCount = deletedCount
+        self.skippedCount = skippedCount
+    }
+}
+
 public struct TransactionSearchFilter: Sendable, Equatable {
     public let query: String?
     public let kind: TransactionKind?
     public let spendIntent: SpendIntent?
+    public let tag: String?
     public let categoryID: UUID?
     public let accountID: UUID?
     public let fromMs: Int64?
@@ -694,6 +756,7 @@ public struct TransactionSearchFilter: Sendable, Equatable {
         query: String? = nil,
         kind: TransactionKind? = nil,
         spendIntent: SpendIntent? = nil,
+        tag: String? = nil,
         categoryID: UUID? = nil,
         accountID: UUID? = nil,
         fromMs: Int64? = nil,
@@ -703,6 +766,7 @@ public struct TransactionSearchFilter: Sendable, Equatable {
         self.query = query
         self.kind = kind
         self.spendIntent = spendIntent
+        self.tag = tag
         self.categoryID = categoryID
         self.accountID = accountID
         self.fromMs = fromMs

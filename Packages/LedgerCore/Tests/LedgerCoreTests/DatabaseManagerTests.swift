@@ -385,7 +385,8 @@ import Testing
         "v5_work_hours_ledger",
         "v6_intent_tags_and_regret_reviews",
         "v7_cooling_wishlist",
-        "v8_power_features"
+        "v8_power_features",
+        "v9_installments"
     ])
     let txColumns = try upgraded.reader.read { db in
         try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('transactions')")

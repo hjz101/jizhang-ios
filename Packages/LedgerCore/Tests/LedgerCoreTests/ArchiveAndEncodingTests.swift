@@ -143,8 +143,10 @@ private func makeRawStoreZip(
         "v5_work_hours_ledger",
         "v6_intent_tags_and_regret_reviews",
         "v7_cooling_wishlist",
-        "v8_power_features"
+        "v8_power_features",
+        "v9_installments"
     ])
+    #expect(upgradedInfo.tables.contains("installment_plans"))
     #expect(upgradedInfo.tables.contains("saving_goals"))
     #expect(upgradedInfo.tables.contains("saving_goal_contributions"))
     #expect(upgradedInfo.tables.contains("transaction_attachments"))

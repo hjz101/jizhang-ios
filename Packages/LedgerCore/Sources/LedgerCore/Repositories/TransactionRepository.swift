@@ -873,6 +873,7 @@ public struct TransactionRepository: Sendable {
                     tx.merchant = input.merchant
                     tx.note = input.note
                     tx.spendIntent = input.spendIntent
+                    if input.tagsJSON != nil { tx.tagsJSON = input.tagsJSON }
                 } else {
                     let account = try fetchActiveAccount(in: db, ledgerID: tx.ledgerID, accountID: input.accountID)
                     let existingSplitCategoryIDs = Set(existingSplits.map(\.categoryID))
@@ -949,6 +950,7 @@ public struct TransactionRepository: Sendable {
                     tx.merchant = input.merchant
                     tx.note = input.note
                     tx.spendIntent = input.spendIntent
+                    if input.tagsJSON != nil { tx.tagsJSON = input.tagsJSON }
                     tx.reimbursableMinor = resolvedReimbursable
                     tx.isSplit = isSplit
                     tx.reimbursementStatus = computeReimbursementStatus(
@@ -1149,6 +1151,7 @@ public struct TransactionRepository: Sendable {
                     (
                         LOWER(COALESCE(t.merchant, '')) LIKE LOWER(:likePattern) ESCAPE '\\'
                         OR LOWER(COALESCE(t.note, '')) LIKE LOWER(:likePattern) ESCAPE '\\'
+                        OR LOWER(COALESCE(t.tags_json, '')) LIKE LOWER(:likePattern) ESCAPE '\\'
                         OR EXISTS (
                             SELECT 1 FROM categories c
                             WHERE c.ledger_id = :ledgerID
@@ -1171,6 +1174,11 @@ public struct TransactionRepository: Sendable {
                     )
                     """)
                 argsDict["likePattern"] = Self.escapedLikePattern(trimmedQuery)
+            }
+
+            if let rawTag = filter.tag, let cleanTag = TagCodec.normalize(rawTag) {
+                clauses.append("LOWER(COALESCE(t.tags_json, '')) LIKE LOWER(:tagPattern) ESCAPE '\\'")
+                argsDict["tagPattern"] = Self.escapedLikePattern("\"\(cleanTag)\"")
             }
 
             let whereSQL = clauses.joined(separator: " AND ")
@@ -1281,6 +1289,124 @@ public struct TransactionRepository: Sendable {
                 return value?.isEmpty == false ? value : nil
             }
         }
+    }
+
+    public func distinctTags(ledgerID: UUID) throws -> [String] {
+        try database.reader.read { db in
+            let rows = try String.fetchAll(
+                db,
+                sql: """
+                SELECT tags_json FROM transactions
+                WHERE ledger_id = ?
+                  AND deleted_at IS NULL
+                  AND tags_json IS NOT NULL
+                  AND tags_json != ''
+                """,
+                arguments: [ledgerID.uuidString]
+            )
+            var counts: [String: Int] = [:]
+            for json in rows {
+                for tag in TagCodec.decode(json) {
+                    counts[tag, default: 0] += 1
+                }
+            }
+            return counts.sorted { lhs, rhs in
+                if lhs.value != rhs.value { return lhs.value > rhs.value }
+                return lhs.key < rhs.key
+            }.map(\.key)
+        }
+    }
+
+    /// Batch-updates category, spend intent, and/or appends a `#tag` across selected transactions atomically.
+    @discardableResult
+    public func batchUpdate(
+        transactionIDs: [UUID],
+        ledgerID: UUID,
+        categoryID: UUID? = nil,
+        spendIntent: SpendIntent? = nil,
+        appendTag: String? = nil,
+        actorID: UUID
+    ) throws -> Int {
+        guard !transactionIDs.isEmpty else { return 0 }
+        let normalizedTag = appendTag.flatMap(TagCodec.normalize)
+        guard categoryID != nil || spendIntent != nil || normalizedTag != nil else { return 0 }
+
+        return try database.writer.write { db in
+            var targetCategory: LedgerCore.Category?
+            if let categoryID {
+                targetCategory = try LedgerCore.Category
+                    .filter(Column("id") == categoryID.uuidString && Column("ledger_id") == ledgerID.uuidString && Column("deleted_at") == nil)
+                    .fetchOne(db)
+            }
+
+            let nowMs = currentTimestampMs()
+            var updatedCount = 0
+
+            for txID in Set(transactionIDs) {
+                guard var tx = try Transaction
+                    .filter(Column("id") == txID.uuidString && Column("ledger_id") == ledgerID.uuidString && Column("deleted_at") == nil)
+                    .fetchOne(db) else {
+                    continue
+                }
+
+                var didChange = false
+                if let cat = targetCategory, !tx.isSplit {
+                    if (cat.direction == .expense && tx.kind == .expense)
+                        || (cat.direction == .income && tx.kind == .income) {
+                        if tx.categoryID != cat.id {
+                            tx.categoryID = cat.id
+                            didChange = true
+                        }
+                    }
+                }
+                if let spendIntent, tx.kind == .expense, tx.spendIntent != spendIntent {
+                    tx.spendIntent = spendIntent
+                    didChange = true
+                }
+                if let tag = normalizedTag {
+                    var existing = tx.decodedTags
+                    if !existing.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+                        existing.append(tag)
+                        tx.tagsJSON = TagCodec.encode(existing)
+                        didChange = true
+                    }
+                }
+
+                if didChange {
+                    tx.updatedBy = actorID
+                    tx.updatedAt = nowMs
+                    tx.syncVersion += 1
+                    try tx.update(db)
+                    try SyncOutboxWriter.record(
+                        db,
+                        entityType: .transaction,
+                        entityID: tx.id,
+                        ledgerID: tx.ledgerID,
+                        operation: .update,
+                        payloadJSON: encodeSyncPayload(tx),
+                        nowMs: nowMs
+                    )
+                    updatedCount += 1
+                }
+            }
+            return updatedCount
+        }
+    }
+
+    /// Soft-deletes each selected transaction, gracefully skipping referenced expenses that cannot be deleted directly.
+    @discardableResult
+    public func batchSoftDelete(transactionIDs: [UUID], actorID: UUID) throws -> BatchDeleteResult {
+        var deleted = 0
+        var skipped = 0
+        for id in Set(transactionIDs) {
+            do {
+                try softDeleteTransaction(id: id, actorID: actorID)
+                deleted += 1
+            } catch {
+                skipped += 1
+            }
+        }
+        return BatchDeleteResult(deletedCount: deleted, skippedCount: skipped)
     }
 
     public func fetchRecentExpenses(

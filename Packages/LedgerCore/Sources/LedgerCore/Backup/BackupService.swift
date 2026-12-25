@@ -134,6 +134,7 @@ public struct SnapshotExportPayload: Codable, Sendable, Equatable {
     public let savingGoalContributions: [SavingGoalContribution]?
     public let transactionAttachments: [TransactionAttachment]?
     public let exchangeRates: [ExchangeRate]?
+    public let installmentPlans: [InstallmentPlan]?
 
     private enum CodingKeys: String, CodingKey {
         case ledgers
@@ -155,6 +156,7 @@ public struct SnapshotExportPayload: Codable, Sendable, Equatable {
         case savingGoalContributions = "saving_goal_contributions"
         case transactionAttachments = "transaction_attachments"
         case exchangeRates = "exchange_rates"
+        case installmentPlans = "installment_plans"
     }
 }
 
@@ -243,7 +245,8 @@ public enum BackupService {
                     savingGoals: SavingGoal.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
                     savingGoalContributions: SavingGoalContribution.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
                     transactionAttachments: TransactionAttachment.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
-                    exchangeRates: ExchangeRate.order(Column("currency_code").asc).fetchAll(rawDB)
+                    exchangeRates: ExchangeRate.order(Column("currency_code").asc).fetchAll(rawDB),
+                    installmentPlans: InstallmentPlan.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB)
                 )
                 let schemaVersion = try fetchAppSchemaVersion(in: rawDB)
                 let ledgerCount = try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM ledgers WHERE deleted_at IS NULL") ?? 0

@@ -1502,4 +1502,196 @@ public struct InsightsService: Sendable {
             longestStreakDays: longest
         )
     }
+
+    /// Aggregates net personal spending by `#tag` across an optional time range (defaults to all time).
+    public func tagBreakdown(
+        ledgerID: UUID,
+        fromMs: Int64? = nil,
+        toMs: Int64? = nil
+    ) throws -> [TagSpendSummary] {
+        try database.reader.read { db in
+            var query = Transaction
+                .filter(
+                    Column("ledger_id") == ledgerID.uuidString
+                        && Column("kind") == TransactionKind.expense.rawValue
+                        && Column("deleted_at") == nil
+                        && Column("tags_json") != nil
+                )
+            if let fromMs { query = query.filter(Column("occurred_at") >= fromMs) }
+            if let toMs { query = query.filter(Column("occurred_at") <= toMs) }
+            let expenses = try query.fetchAll(db)
+            guard !expenses.isEmpty else { return [] }
+
+            let expenseIDs = expenses.map { $0.id.uuidString }
+            let refunds = try Transaction
+                .filter(
+                    Column("ledger_id") == ledgerID.uuidString
+                        && Column("kind") == TransactionKind.refund.rawValue
+                        && Column("deleted_at") == nil
+                        && expenseIDs.contains(Column("parent_transaction_id"))
+                )
+                .fetchAll(db)
+            var refundByParent: [UUID: Int64] = [:]
+            for r in refunds {
+                if let pid = r.parentTransactionID {
+                    refundByParent[pid, default: 0] += r.amountMinor
+                }
+            }
+
+            var buckets: [String: (minor: Int64, count: Int)] = [:]
+            for tx in expenses {
+                let tags = tx.decodedTags
+                guard !tags.isEmpty else { continue }
+                let net = max(0, tx.amountMinor - (refundByParent[tx.id] ?? 0) - tx.reimbursableMinor + tx.writtenOffMinor)
+                for tag in tags {
+                    var entry = buckets[tag] ?? (0, 0)
+                    entry.minor += net
+                    entry.count += 1
+                    buckets[tag] = entry
+                }
+            }
+
+            return buckets.map { tag, val in
+                TagSpendSummary(tag: tag, totalNetMinor: val.minor, count: val.count)
+            }.sorted { lhs, rhs in
+                if lhs.totalNetMinor != rhs.totalNetMinor { return lhs.totalNetMinor > rhs.totalNetMinor }
+                return lhs.tag < rhs.tag
+            }
+        }
+    }
+
+    /// Computes Top 10 merchants, Latte Factor (frequent small expenses <= threshold),
+    /// weekday vs weekend split, and late-night (22:00-05:00) spend statistics for a month or full year.
+    public func habitDiagnostics(
+        ledgerID: UUID,
+        year: Int,
+        month: Int?,
+        latteThresholdMinor: Int64 = 3_000
+    ) throws -> HabitDiagnosticsSummary {
+        let startMs: Int64
+        let endExclusiveMs: Int64
+        if let month {
+            let bounds = try monthBounds(year: year, month: month)
+            startMs = bounds.startMs
+            endExclusiveMs = bounds.endExclusiveMs
+        } else {
+            let jan = try monthBounds(year: year, month: 1)
+            let dec = try monthBounds(year: year, month: 12)
+            startMs = jan.startMs
+            endExclusiveMs = dec.endExclusiveMs
+        }
+
+        return try database.reader.read { db in
+            let expenses = try Transaction
+                .filter(
+                    Column("ledger_id") == ledgerID.uuidString
+                        && Column("kind") == TransactionKind.expense.rawValue
+                        && Column("deleted_at") == nil
+                        && Column("occurred_at") >= startMs
+                        && Column("occurred_at") < endExclusiveMs
+                )
+                .fetchAll(db)
+            guard !expenses.isEmpty else {
+                return HabitDiagnosticsSummary(
+                    totalNetExpenseMinor: 0,
+                    topMerchants: [],
+                    latteFactorThresholdMinor: latteThresholdMinor,
+                    latteFactorCount: 0,
+                    latteFactorTotalMinor: 0,
+                    weekdaySpendMinor: 0,
+                    weekendSpendMinor: 0,
+                    lateNightSpendMinor: 0,
+                    lateNightCount: 0
+                )
+            }
+
+            let expenseIDs = expenses.map { $0.id.uuidString }
+            let refunds = try Transaction
+                .filter(
+                    Column("ledger_id") == ledgerID.uuidString
+                        && Column("kind") == TransactionKind.refund.rawValue
+                        && Column("deleted_at") == nil
+                        && expenseIDs.contains(Column("parent_transaction_id"))
+                )
+                .fetchAll(db)
+            var refundByParent: [UUID: Int64] = [:]
+            for r in refunds {
+                if let pid = r.parentTransactionID {
+                    refundByParent[pid, default: 0] += r.amountMinor
+                }
+            }
+
+            var totalNet: Int64 = 0
+            var merchantBuckets: [String: (minor: Int64, count: Int)] = [:]
+            var latteCount = 0
+            var latteTotal: Int64 = 0
+            var weekdayTotal: Int64 = 0
+            var weekendTotal: Int64 = 0
+            var lateNightTotal: Int64 = 0
+            var lateNightCount = 0
+
+            for tx in expenses {
+                let net = max(0, tx.amountMinor - (refundByParent[tx.id] ?? 0) - tx.reimbursableMinor + tx.writtenOffMinor)
+                guard net > 0 else { continue }
+                totalNet += net
+
+                if let rawMerchant = tx.merchant?.trimmingCharacters(in: .whitespacesAndNewlines), !rawMerchant.isEmpty {
+                    var b = merchantBuckets[rawMerchant] ?? (0, 0)
+                    b.minor += net
+                    b.count += 1
+                    merchantBuckets[rawMerchant] = b
+                }
+
+                if net <= latteThresholdMinor {
+                    latteCount += 1
+                    latteTotal += net
+                }
+
+                let date = Date(timeIntervalSince1970: TimeInterval(tx.occurredAt) / 1000.0)
+                let comps = calendar.dateComponents([.weekday, .hour], from: date)
+                let weekday = comps.weekday ?? 2
+                if weekday == 1 || weekday == 7 {
+                    weekendTotal += net
+                } else {
+                    weekdayTotal += net
+                }
+                let hour = comps.hour ?? 12
+                if hour >= 22 || hour < 5 {
+                    lateNightCount += 1
+                    lateNightTotal += net
+                }
+            }
+
+            let topMerchants = merchantBuckets
+                .sorted { lhs, rhs in
+                    if lhs.value.minor != rhs.value.minor { return lhs.value.minor > rhs.value.minor }
+                    if lhs.value.count != rhs.value.count { return lhs.value.count > rhs.value.count }
+                    return lhs.key < rhs.key
+                }
+                .prefix(10)
+                .map { merchant, val -> MerchantLeaderboardItem in
+                    let avg = val.count > 0 ? val.minor / Int64(val.count) : 0
+                    let share: Decimal = totalNet > 0 ? Decimal(val.minor) / Decimal(totalNet) : 0
+                    return MerchantLeaderboardItem(
+                        merchant: merchant,
+                        totalNetMinor: val.minor,
+                        count: val.count,
+                        averageMinor: avg,
+                        shareRatio: share
+                    )
+                }
+
+            return HabitDiagnosticsSummary(
+                totalNetExpenseMinor: totalNet,
+                topMerchants: topMerchants,
+                latteFactorThresholdMinor: latteThresholdMinor,
+                latteFactorCount: latteCount,
+                latteFactorTotalMinor: latteTotal,
+                weekdaySpendMinor: weekdayTotal,
+                weekendSpendMinor: weekendTotal,
+                lateNightSpendMinor: lateNightTotal,
+                lateNightCount: lateNightCount
+            )
+        }
+    }
 }

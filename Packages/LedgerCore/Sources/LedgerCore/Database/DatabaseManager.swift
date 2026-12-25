@@ -991,6 +991,36 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        // Phase 8: Strictly local-only installment & loan tracker; NEVER written to sync_outbox.
+        migrator.registerMigration("v9_installments") { db in
+            try db.execute(sql: """
+                CREATE TABLE installment_plans (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    title TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('installment', 'loan', 'borrowed', 'lent')),
+                    total_principal_minor INTEGER NOT NULL CHECK (total_principal_minor > 0),
+                    total_periods INTEGER NOT NULL CHECK (total_periods >= 1 AND total_periods <= 600),
+                    paid_periods INTEGER NOT NULL DEFAULT 0 CHECK (paid_periods >= 0),
+                    per_period_minor INTEGER NOT NULL CHECK (per_period_minor > 0),
+                    fee_per_period_minor INTEGER NOT NULL DEFAULT 0 CHECK (fee_per_period_minor >= 0),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    account_id TEXT NULL REFERENCES accounts(id),
+                    category_id TEXT NULL REFERENCES categories(id),
+                    due_day INTEGER NOT NULL DEFAULT 15 CHECK (due_day BETWEEN 1 AND 28),
+                    start_year_month TEXT NOT NULL,
+                    is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    CHECK (paid_periods <= total_periods)
+                );
+
+                CREATE INDEX idx_installment_plans_ledger_archived
+                    ON installment_plans(ledger_id, is_archived, created_at);
+                """)
+        }
+
         return migrator
     }
 }

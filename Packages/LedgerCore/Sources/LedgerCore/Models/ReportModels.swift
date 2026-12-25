@@ -470,3 +470,73 @@ public struct NoSpendStreakSummary: Sendable, Equatable {
         self.longestStreakDays = longestStreakDays
     }
 }
+
+public struct TagSpendSummary: Sendable, Equatable, Identifiable {
+    public var id: String { tag }
+    public let tag: String
+    public let totalNetMinor: Int64
+    public let count: Int
+
+    public init(tag: String, totalNetMinor: Int64, count: Int) {
+        self.tag = tag
+        self.totalNetMinor = totalNetMinor
+        self.count = count
+    }
+}
+
+public struct MerchantLeaderboardItem: Sendable, Equatable, Identifiable {
+    public var id: String { merchant }
+    public let merchant: String
+    public let totalNetMinor: Int64
+    public let count: Int
+    public let averageMinor: Int64
+    public let shareRatio: Decimal
+
+    public init(
+        merchant: String,
+        totalNetMinor: Int64,
+        count: Int,
+        averageMinor: Int64,
+        shareRatio: Decimal
+    ) {
+        self.merchant = merchant
+        self.totalNetMinor = totalNetMinor
+        self.count = count
+        self.averageMinor = averageMinor
+        self.shareRatio = shareRatio
+    }
+}
+
+public struct HabitDiagnosticsSummary: Sendable, Equatable {
+    public let totalNetExpenseMinor: Int64
+    public let topMerchants: [MerchantLeaderboardItem]
+    public let latteFactorThresholdMinor: Int64
+    public let latteFactorCount: Int
+    public let latteFactorTotalMinor: Int64
+    public let weekdaySpendMinor: Int64
+    public let weekendSpendMinor: Int64
+    public let lateNightSpendMinor: Int64
+    public let lateNightCount: Int
+
+    public init(
+        totalNetExpenseMinor: Int64,
+        topMerchants: [MerchantLeaderboardItem],
+        latteFactorThresholdMinor: Int64,
+        latteFactorCount: Int,
+        latteFactorTotalMinor: Int64,
+        weekdaySpendMinor: Int64,
+        weekendSpendMinor: Int64,
+        lateNightSpendMinor: Int64,
+        lateNightCount: Int
+    ) {
+        self.totalNetExpenseMinor = totalNetExpenseMinor
+        self.topMerchants = topMerchants
+        self.latteFactorThresholdMinor = latteFactorThresholdMinor
+        self.latteFactorCount = latteFactorCount
+        self.latteFactorTotalMinor = latteFactorTotalMinor
+        self.weekdaySpendMinor = weekdaySpendMinor
+        self.weekendSpendMinor = weekendSpendMinor
+        self.lateNightSpendMinor = lateNightSpendMinor
+        self.lateNightCount = lateNightCount
+    }
+}
