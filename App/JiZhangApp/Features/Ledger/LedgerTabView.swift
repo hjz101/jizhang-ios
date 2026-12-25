@@ -1046,11 +1046,12 @@ struct LedgerTabView: View {
                         pendingInboxBanner
                     }
 
-                    if !dueRecurringBills.isEmpty {
+                    if environment.workspaceConfig.showRecurringReminder, !dueRecurringBills.isEmpty {
                         dueRecurringBillsBanner
                     }
 
-                    if activeLedger?.kind == .personal,
+                    if environment.workspaceConfig.showWorkReminder,
+                       activeLedger?.kind == .personal,
                        environment.workReminderEnabled,
                        !unloggedWorkProfiles.isEmpty {
                         workLogCheckInBanner
@@ -1059,7 +1060,7 @@ struct LedgerTabView: View {
                     if isSearchActive {
                         searchResultBadge
                     } else {
-                        if let summary, let cockpitDashboard {
+                        if environment.workspaceConfig.showCockpitHero, let summary, let cockpitDashboard {
                             CockpitHeroCard(
                                 summary: summary,
                                 dashboard: cockpitDashboard,
@@ -1097,11 +1098,11 @@ struct LedgerTabView: View {
                             )
                         }
 
-                        if let reflectionSummary, reflectionSummary.pendingDueCount > 0 {
+                        if environment.workspaceConfig.showReflectionAlert, let reflectionSummary, reflectionSummary.pendingDueCount > 0 {
                             dueReflectionBanner(count: reflectionSummary.pendingDueCount)
                         }
 
-                        if let activeCommentary = environment.latestCompanionCommentary ?? dashboardCommentary {
+                        if environment.workspaceConfig.showCompanionBanner, let activeCommentary = environment.latestCompanionCommentary ?? dashboardCommentary {
                             companionCard(activeCommentary)
                         }
 

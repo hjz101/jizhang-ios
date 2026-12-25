@@ -61,6 +61,8 @@ struct SettingsTabView: View {
                     LazyVStack(spacing: 14) {
                         ledgerCard
 
+                        workspaceStudioEntryCard
+
                         appearanceAndThemeCard
 
                         companionAndCockpitCard($env)
@@ -289,6 +291,39 @@ struct SettingsTabView: View {
             }
             .cardContainerStyle(padding: 0, cornerRadius: 22)
         }
+    }
+
+    private var workspaceStudioEntryCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return NavigationLink {
+            WorkspaceStudioView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "rectangle.3.group.fill")
+                    .font(.title3)
+                    .foregroundStyle(accent)
+                    .frame(width: 40, height: 40)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accent.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("工作台编排 · 极简 / 全能模式")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("当前：\(environment.workspaceConfig.preset.displayName) · 自由开关首页与洞察模块")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .liquidGlassTintedCard(tint: accent, padding: 14, cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
     }
 
     private var appearanceAndThemeCard: some View {

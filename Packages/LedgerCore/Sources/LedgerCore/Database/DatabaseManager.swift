@@ -1260,6 +1260,43 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        // Phase 12 (v4.0): Chinese gift & social reciprocation ledger (strictly local-only).
+        migrator.registerMigration("v13_gift_ledger") { db in
+            try db.execute(sql: """
+                CREATE TABLE gift_contacts (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    name TEXT NOT NULL,
+                    relation TEXT NOT NULL CHECK (relation IN ('relative', 'friend', 'colleague', 'classmate', 'elder', 'other')),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_gift_contacts_ledger_name
+                    ON gift_contacts(ledger_id, name);
+
+                CREATE TABLE gift_records (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    contact_id TEXT NOT NULL REFERENCES gift_contacts(id) ON DELETE CASCADE,
+                    direction TEXT NOT NULL CHECK (direction IN ('given', 'received')),
+                    event_type TEXT NOT NULL CHECK (event_type IN ('wedding', 'baby', 'housewarming', 'spring_festival', 'birthday', 'funeral', 'other')),
+                    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    occurred_at_ms INTEGER NOT NULL,
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_gift_records_ledger_time
+                    ON gift_records(ledger_id, occurred_at_ms DESC);
+
+                CREATE INDEX idx_gift_records_contact_time
+                    ON gift_records(contact_id, occurred_at_ms DESC);
+                """)
+        }
+
         return migrator
     }
 }

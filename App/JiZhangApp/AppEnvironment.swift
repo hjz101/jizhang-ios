@@ -36,6 +36,7 @@ final class AppEnvironment {
         nonisolated static let clipboardDetectionEnabled = "jizhang.app.clipboardDetectionEnabled"
         nonisolated static let hasCompletedOnboarding = "jizhang.app.hasCompletedOnboarding"
         nonisolated static let cloudSyncConfiguration = "jizhang.app.cloudSyncConfiguration"
+        nonisolated static let workspaceConfig = "jizhang.app.workspaceConfig"
     }
 
     private let userDefaults: UserDefaults
@@ -88,6 +89,13 @@ final class AppEnvironment {
         didSet {
             if let data = try? JSONEncoder().encode(cloudSyncConfiguration) {
                 userDefaults.set(data, forKey: Keys.cloudSyncConfiguration)
+            }
+        }
+    }
+    var workspaceConfig: DashboardWorkspaceConfig {
+        didSet {
+            if let data = try? JSONEncoder().encode(workspaceConfig) {
+                userDefaults.set(data, forKey: Keys.workspaceConfig)
             }
         }
     }
@@ -244,6 +252,8 @@ final class AppEnvironment {
     private(set) var specialProjectRepository: SpecialProjectRepository
     private(set) var gamificationEngine: GamificationEngine
     private(set) var voiceConciergeEngine: VoiceConciergeEngine
+    private(set) var giftLedgerRepository: GiftLedgerRepository
+    private(set) var financialHealthEngine: FinancialHealthEngine
     private(set) var safeSQLAnalyticsEngine: SafeSQLAnalyticsEngine
     private(set) var cashflowSimulatorService: CashflowSimulatorService
     private(set) var companionEngine: CompanionCommentaryEngine
@@ -311,6 +321,12 @@ final class AppEnvironment {
         self.byokConfiguration = Self.readBYOKConfiguration(from: userDefaults)
         let loadedSyncConfig = Self.readCloudSyncConfiguration(from: userDefaults)
         self.cloudSyncConfiguration = loadedSyncConfig
+        if let wsData = userDefaults.data(forKey: Keys.workspaceConfig),
+           let decodedWS = try? JSONDecoder().decode(DashboardWorkspaceConfig.self, from: wsData) {
+            self.workspaceConfig = decodedWS
+        } else {
+            self.workspaceConfig = DashboardWorkspaceConfig()
+        }
         if userDefaults.data(forKey: Keys.cloudSyncConfiguration) == nil,
            let encoded = try? JSONEncoder().encode(loadedSyncConfig) {
             userDefaults.set(encoded, forKey: Keys.cloudSyncConfiguration)
@@ -421,6 +437,8 @@ final class AppEnvironment {
         self.specialProjectRepository = SpecialProjectRepository(database: db)
         self.gamificationEngine = GamificationEngine(database: db)
         self.voiceConciergeEngine = VoiceConciergeEngine(database: db)
+        self.giftLedgerRepository = GiftLedgerRepository(database: db)
+        self.financialHealthEngine = FinancialHealthEngine(database: db)
         self.safeSQLAnalyticsEngine = SafeSQLAnalyticsEngine(database: db)
         self.cashflowSimulatorService = CashflowSimulatorService(database: db)
         self.companionEngine = CompanionCommentaryEngine()
@@ -633,6 +651,8 @@ final class AppEnvironment {
         specialProjectRepository = SpecialProjectRepository(database: newDB)
         gamificationEngine = GamificationEngine(database: newDB)
         voiceConciergeEngine = VoiceConciergeEngine(database: newDB)
+        giftLedgerRepository = GiftLedgerRepository(database: newDB)
+        financialHealthEngine = FinancialHealthEngine(database: newDB)
         safeSQLAnalyticsEngine = SafeSQLAnalyticsEngine(database: newDB)
         cashflowSimulatorService = CashflowSimulatorService(database: newDB)
         companionEngine = CompanionCommentaryEngine()

@@ -106,9 +106,17 @@ struct InsightsTabView: View {
 
                         insightsSectionSwitcher
 
-                        aiAnalystEntryBanner
+                        if environment.workspaceConfig.showAIAnalystBanner {
+                            aiAnalystEntryBanner
+                        }
 
-                        lifestyleSuperHubRow
+                        if environment.workspaceConfig.showLifestyleHub {
+                            lifestyleSuperHubRow
+                        }
+
+                        if environment.workspaceConfig.showGiftAndHealthHub {
+                            giftAndHealthHubRow
+                        }
 
                         if let errorMessage {
                             Text(errorMessage)
@@ -124,9 +132,13 @@ struct InsightsTabView: View {
                                 summaryCard(monthlySummary)
                             }
 
-                            budgetPaceCard
+                            if environment.workspaceConfig.showBudgetPace {
+                                budgetPaceCard
+                            }
 
-                            trendChartCard
+                            if environment.workspaceConfig.showTrendChart {
+                                trendChartCard
+                            }
 
                             categoryBreakdownCard
 
@@ -309,6 +321,52 @@ struct InsightsTabView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .liquidGlassTintedCard(tint: .cyan, padding: 12, cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var giftAndHealthHubRow: some View {
+        HStack(spacing: 10) {
+            NavigationLink {
+                GiftLedgerView()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "gift.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.red)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("人情随礼账簿")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("随礼/回礼参考")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                FinancialHealthView()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "heart.text.clipboard.fill")
+                        .font(.title3)
+                        .foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("财务健康体检")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("6维评分/压力测试")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .liquidGlassTintedCard(tint: .green, padding: 12, cornerRadius: 18)
             }
             .buttonStyle(.plain)
         }
