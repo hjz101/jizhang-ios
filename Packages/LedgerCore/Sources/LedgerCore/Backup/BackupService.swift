@@ -178,7 +178,7 @@ public enum BackupService {
     private static let preRestorePrefix = "pre-restore-"
     private static let hashChunkSize = 64 * 1024
     private static let utf8BOM: [UInt8] = [0xEF, 0xBB, 0xBF]
-    private static let csvHeader = "日期,类型,分类,金额,手续费,账户,对方账户,商户,备注,待报销,已报销,已核销放弃"
+    private static let csvHeader = "日期,类型,分类,金额,手续费,账户,对方账户,商户,备注,待报销,已报销,已核销放弃,消费意图,复盘结论"
     private static let coreTables = ["ledgers", "transactions"]
 
     public static func createSnapshot(
@@ -394,11 +394,23 @@ public enum BackupService {
         }
     }
 
-    public static func exportCSV(db: DatabaseManager, ledgerID: UUID) throws -> Data {
-        let (transactions, accountNames, categoryNames, splitsByTxID, refundOffsetsByTxID) = try db.reader.read { rawDB in
+    public static func exportCSV(
+        db: DatabaseManager,
+        ledgerID: UUID,
+        fromMs: Int64? = nil,
+        toMs: Int64? = nil
+    ) throws -> Data {
+        let (transactions, accountNames, categoryNames, splitsByTxID, refundOffsetsByTxID, verdictByTxID) = try db.reader.read { rawDB in
             let ledgerIDString = ledgerID.uuidString
-            let transactions = try Transaction
+            var txQuery = Transaction
                 .filter(Column("ledger_id") == ledgerIDString && Column("deleted_at") == nil)
+            if let fromMs {
+                txQuery = txQuery.filter(Column("occurred_at") >= fromMs)
+            }
+            if let toMs {
+                txQuery = txQuery.filter(Column("occurred_at") <= toMs)
+            }
+            let transactions = try txQuery
                 .order(Column("occurred_at").asc, Column("created_at").asc, Column("id").asc)
                 .fetchAll(rawDB)
 
@@ -438,7 +450,17 @@ public enum BackupService {
                 refundOffsetsByTxID[parentID] = row["offset_minor"] ?? 0
             }
 
-            return (transactions, accountNames, categoryNames, splitsByTxID, refundOffsetsByTxID)
+            let reflections = try SpendReflection
+                .filter(Column("ledger_id") == ledgerIDString && Column("verdict") != nil)
+                .fetchAll(rawDB)
+            var verdictByTxID: [UUID: ReflectionVerdict] = [:]
+            for reflection in reflections {
+                if let verdict = reflection.verdict {
+                    verdictByTxID[reflection.transactionID] = verdict
+                }
+            }
+
+            return (transactions, accountNames, categoryNames, splitsByTxID, refundOffsetsByTxID, verdictByTxID)
         }
 
         let dateFormatter = DateFormatter()
@@ -481,7 +503,9 @@ public enum BackupService {
                 escapeCSVField(tx.note ?? "", neutralizeFormula: true),
                 formatPlainDecimal(pendingMinor),
                 formatPlainDecimal(tx.reimbursedMinor),
-                formatPlainDecimal(tx.writtenOffMinor)
+                formatPlainDecimal(tx.writtenOffMinor),
+                escapeCSVField(tx.spendIntent?.displayName ?? "", neutralizeFormula: false),
+                escapeCSVField(verdictByTxID[tx.id]?.displayName ?? "", neutralizeFormula: false)
             ]
             lines.append(fields.joined(separator: ","))
         }

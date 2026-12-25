@@ -1240,6 +1240,43 @@ public struct TransactionRepository: Sendable {
         }
     }
 
+    public func recentMerchantSuggestions(
+        ledgerID: UUID,
+        categoryID: UUID? = nil,
+        limit: Int = 8
+    ) throws -> [String] {
+        guard limit > 0 else { return [] }
+        let cutoffMs = currentTimestampMs() - 60 * 24 * 60 * 60 * 1000
+        return try database.reader.read { db in
+            var sql = """
+                SELECT TRIM(merchant) AS clean_merchant, COUNT(*) AS freq, MAX(occurred_at) AS last_used
+                FROM transactions
+                WHERE ledger_id = ?
+                  AND deleted_at IS NULL
+                  AND kind IN ('expense', 'income')
+                  AND merchant IS NOT NULL
+                  AND TRIM(merchant) != ''
+                  AND occurred_at >= ?
+                """
+            var args: [any DatabaseValueConvertible] = [ledgerID.uuidString, cutoffMs]
+            if let categoryID {
+                sql += " AND category_id = ?"
+                args.append(categoryID.uuidString)
+            }
+            sql += """
+                 GROUP BY clean_merchant
+                 ORDER BY freq DESC, last_used DESC
+                 LIMIT ?
+                """
+            args.append(limit)
+            let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(args))
+            return rows.compactMap { row in
+                let value: String? = row["clean_merchant"]
+                return value?.isEmpty == false ? value : nil
+            }
+        }
+    }
+
     public func fetchRecentExpenses(
         ledgerID: UUID,
         limit: Int = 30

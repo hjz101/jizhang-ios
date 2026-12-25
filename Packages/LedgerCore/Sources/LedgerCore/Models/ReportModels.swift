@@ -364,3 +364,64 @@ public struct AnnualReviewSummary: Sendable, Equatable {
         self.monthlySummaries = monthlySummaries
     }
 }
+
+public struct CategoryBudgetPace: Sendable, Equatable, Identifiable {
+    public var id: UUID { budget.id }
+    public let budget: Budget
+    public let categoryID: UUID
+    public let categoryName: String
+    public let icon: String?
+    public let colorToken: String?
+    public let limitMinor: Int64
+    public let spentMinor: Int64
+    public let remainingMinor: Int64
+    public let spentRatio: Decimal
+    public let elapsedMonthRatio: Decimal
+
+    public init(
+        budget: Budget,
+        categoryID: UUID,
+        categoryName: String,
+        icon: String?,
+        colorToken: String?,
+        limitMinor: Int64,
+        spentMinor: Int64,
+        remainingMinor: Int64,
+        spentRatio: Decimal,
+        elapsedMonthRatio: Decimal
+    ) {
+        self.budget = budget
+        self.categoryID = categoryID
+        self.categoryName = categoryName
+        self.icon = icon
+        self.colorToken = colorToken
+        self.limitMinor = limitMinor
+        self.spentMinor = spentMinor
+        self.remainingMinor = remainingMinor
+        self.spentRatio = spentRatio
+        self.elapsedMonthRatio = elapsedMonthRatio
+    }
+}
+
+public struct SpendIntentBreakdownItem: Sendable, Equatable, Identifiable {
+    public var id: String { intent?.rawValue ?? "untagged" }
+    public let intent: SpendIntent?
+    public let label: String
+    public let amountMinor: Int64
+    public let count: Int
+    public let shareRatio: Decimal
+
+    public init(
+        intent: SpendIntent?,
+        label: String,
+        amountMinor: Int64,
+        count: Int,
+        shareRatio: Decimal
+    ) {
+        self.intent = intent
+        self.label = label
+        self.amountMinor = amountMinor
+        self.count = count
+        self.shareRatio = shareRatio
+    }
+}

@@ -348,4 +348,134 @@ struct LifeHoursAndCompanionTests {
             #expect(!workRemark.message.isEmpty)
         }
     }
+
+    @Test("Category budgets, spend intent breakdown, merchant suggestions, inbox intent, and monthly CSV export")
+    func categoryBudgetsIntentBreakdownSuggestionsAndMonthlyCSV() throws {
+        let cal = Self.makeGregorianUTC()
+        let db = try DatabaseManager.inMemory()
+        let actorID = UUID()
+        let ledgerRepo = LedgerRepository(database: db)
+        let ledger = try ledgerRepo.createLedger(name: "个人账本", kind: .personal, ownerID: actorID)
+        let accountRepo = AccountRepository(database: db)
+        let txRepo = TransactionRepository(database: db)
+        let budgetRepo = BudgetRepository(database: db)
+        let inboxRepo = PendingInboxRepository(database: db)
+        let reflectionRepo = SpendReflectionRepository(database: db, calendar: cal)
+        let insights = InsightsService(database: db, calendar: cal)
+
+        let categories = try ledgerRepo.listCategories(ledgerID: ledger.id, direction: .expense)
+        let dining = try #require(categories.first(where: { $0.name == "餐饮" }))
+        let shopping = try #require(categories.first(where: { $0.name == "购物" }) ?? categories.last)
+        let bank = try accountRepo.createAccount(
+            CreateAccountInput(ledgerID: ledger.id, name: "微信", type: .digitalWallet, initialBalanceMinor: 500_000, actorID: actorID)
+        )
+
+        // Category budget on dining (¥500) set in 2026-05 -> carries forward to 2026-06
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        try budgetRepo.upsertBudget(
+            Budget(
+                ledgerID: ledger.id,
+                categoryID: dining.id,
+                period: .monthly,
+                yearMonth: "2026-05",
+                limitMinor: 50_000,
+                createdBy: actorID,
+                updatedBy: actorID,
+                createdAt: nowMs,
+                updatedAt: nowMs
+            ),
+            actorID: actorID
+        )
+
+        // Create recent expenses in 2026-06 (and one in 2026-05 to test CSV month filtering)
+        let mayTx = try txRepo.createExpense(
+            CreateExpenseInput(
+                ledgerID: ledger.id,
+                accountID: bank.id,
+                categoryID: dining.id,
+                amountMinor: 3_000,
+                occurredAtMs: Self.makeMs(year: 2026, month: 5, day: 15, hour: 12),
+                merchant: "五月食堂",
+                spendIntent: .essential,
+                actorID: actorID
+            )
+        )
+        _ = mayTx
+
+        let juneCoffee1 = try txRepo.createExpense(
+            CreateExpenseInput(
+                ledgerID: ledger.id,
+                accountID: bank.id,
+                categoryID: dining.id,
+                amountMinor: 20_000,
+                occurredAtMs: Self.makeMs(year: 2026, month: 6, day: 10, hour: 9),
+                merchant: "瑞幸咖啡",
+                spendIntent: .essential,
+                actorID: actorID
+            )
+        )
+        _ = try txRepo.createExpense(
+            CreateExpenseInput(
+                ledgerID: ledger.id,
+                accountID: bank.id,
+                categoryID: dining.id,
+                amountMinor: 10_000,
+                occurredAtMs: Self.makeMs(year: 2026, month: 6, day: 11, hour: 9),
+                merchant: "瑞幸咖啡",
+                spendIntent: .joy,
+                actorID: actorID
+            )
+        )
+        _ = try reflectionRepo.submitVerdict(transactionID: juneCoffee1.id, verdict: .worthIt)
+
+        // Confirm pending inbox item with `.impulse` intent
+        let draft = ParsedAutomationDraft(
+            source: .applePay,
+            kind: .expense,
+            amountMinor: 15_000,
+            occurredAtMs: Self.makeMs(year: 2026, month: 6, day: 12, hour: 21),
+            merchant: "盲盒店",
+            note: nil,
+            confidence: 90,
+            rawText: "Apple Pay 盲盒店 150"
+        )
+        let pending = try inboxRepo.enqueue(ledgerID: ledger.id, draft: draft, matchedAccountID: bank.id, matchedCategoryID: shopping.id)
+        let confirmed = try inboxRepo.confirmItem(
+            id: pending.id,
+            accountID: bank.id,
+            categoryID: shopping.id,
+            spendIntent: .impulse,
+            actorID: actorID
+        )
+        #expect(confirmed.transaction.spendIntent == .impulse)
+
+        // Verify categoryBudgetPaces carry-forward
+        let catPaces = try insights.categoryBudgetPaces(
+            ledgerID: ledger.id,
+            year: 2026,
+            month: 6,
+            referenceDate: Self.makeDate(year: 2026, month: 6, day: 15)
+        )
+        #expect(catPaces.count == 1)
+        #expect(catPaces[0].categoryID == dining.id)
+        #expect(catPaces[0].spentMinor == 30_000)
+        #expect(catPaces[0].remainingMinor == 20_000)
+
+        // Verify spendIntentBreakdown
+        let breakdown = try insights.spendIntentBreakdown(ledgerID: ledger.id, year: 2026, month: 6)
+        #expect(breakdown.first(where: { $0.intent == .essential })?.amountMinor == 20_000)
+        #expect(breakdown.first(where: { $0.intent == .joy })?.amountMinor == 10_000)
+        #expect(breakdown.first(where: { $0.intent == .impulse })?.amountMinor == 15_000)
+
+        // Verify CSV includes 消费意图 & 复盘结论 and filters by date window
+        let juneStart = Self.makeMs(year: 2026, month: 6, day: 1, hour: 0)
+        let juneEnd = Self.makeMs(year: 2026, month: 6, day: 30, hour: 23)
+        let juneCSV = try BackupService.exportCSV(db: db, ledgerID: ledger.id, fromMs: juneStart, toMs: juneEnd)
+        let juneText = try #require(String(data: juneCSV.dropFirst(3), encoding: .utf8))
+        #expect(juneText.contains("消费意图,复盘结论"))
+        #expect(!juneText.contains("五月食堂"))
+        #expect(juneText.contains("瑞幸咖啡"))
+        #expect(juneText.contains("刚需,值回票价"))
+        #expect(juneText.contains("冲动,"))
+    }
 }

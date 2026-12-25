@@ -205,6 +205,7 @@ public struct PendingInboxRepository: Sendable {
         amountMinor: Int64? = nil,
         merchant: String? = nil,
         note: String? = nil,
+        spendIntent: SpendIntent? = nil,
         occurredAtMs: Int64? = nil,
         actorID: UUID
     ) throws -> TransactionDetail {
@@ -249,6 +250,7 @@ public struct PendingInboxRepository: Sendable {
                         occurredAtMs: resolvedOccurredAt,
                         merchant: resolvedMerchant,
                         note: resolvedNote,
+                        spendIntent: spendIntent,
                         actorID: actorID
                     )
                 )

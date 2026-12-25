@@ -168,6 +168,180 @@ public struct InsightsService: Sendable {
         )
     }
 
+    /// Computes effective category-level monthly budgets (carry-forward latest `year_month <= target`)
+    /// paired against net category spend (rolling up child categories when a parent category holds the budget).
+    public func categoryBudgetPaces(
+        ledgerID: UUID,
+        year: Int,
+        month: Int,
+        referenceDate: Date = Date(),
+        refundMode: RefundAttributionMode = .byOccurrenceMonth
+    ) throws -> [CategoryBudgetPace] {
+        let range = try monthBounds(year: year, month: month)
+        let targetYearMonth = String(format: "%04d-%02d", year, month)
+        let elapsedMonthRatio = computeElapsedMonthRatio(
+            year: year,
+            month: month,
+            daysInMonth: range.daysInMonth,
+            referenceDate: referenceDate
+        )
+
+        return try database.reader.read { db in
+            let allCategoryBudgets = try Budget.fetchAll(
+                db,
+                sql: """
+                SELECT * FROM budgets
+                WHERE ledger_id = ?
+                  AND category_id IS NOT NULL
+                  AND period = ?
+                  AND year_month <= ?
+                  AND deleted_at IS NULL
+                ORDER BY year_month DESC, updated_at DESC, id ASC
+                """,
+                arguments: [ledgerID.uuidString, BudgetPeriod.monthly.rawValue, targetYearMonth]
+            )
+
+            var effectiveByCategory: [UUID: Budget] = [:]
+            for budget in allCategoryBudgets {
+                guard let catID = budget.categoryID, effectiveByCategory[catID] == nil else { continue }
+                effectiveByCategory[catID] = budget
+            }
+            guard !effectiveByCategory.isEmpty else { return [] }
+
+            let categoriesByID = try fetchCategoriesByID(in: db, ledgerID: ledgerID)
+            let events = try loadReportEvents(
+                in: db,
+                ledgerID: ledgerID,
+                startMs: range.startMs,
+                endExclusiveMs: range.endExclusiveMs,
+                refundMode: refundMode
+            )
+
+            var directSpendByCategory: [UUID: Int64] = [:]
+            for posting in events.expensePostings {
+                if let catID = posting.categoryID {
+                    directSpendByCategory[catID, default: 0] += posting.amountMinor
+                }
+            }
+
+            // Build parent -> children map so budgeting a top-level category sums its subcategories too.
+            var childrenByParent: [UUID: [UUID]] = [:]
+            for category in categoriesByID.values {
+                if let parentID = category.parentID {
+                    childrenByParent[parentID, default: []].append(category.id)
+                }
+            }
+
+            var paces: [CategoryBudgetPace] = []
+            paces.reserveCapacity(effectiveByCategory.count)
+
+            for (catID, budget) in effectiveByCategory {
+                guard let category = categoriesByID[catID] else { continue }
+                var spentMinor = directSpendByCategory[catID] ?? 0
+                if let childIDs = childrenByParent[catID] {
+                    for childID in childIDs {
+                        spentMinor += directSpendByCategory[childID] ?? 0
+                    }
+                }
+                let limitMinor = budget.limitMinor
+                let spentRatio: Decimal = limitMinor > 0 ? Decimal(spentMinor) / Decimal(limitMinor) : 0
+                paces.append(
+                    CategoryBudgetPace(
+                        budget: budget,
+                        categoryID: catID,
+                        categoryName: category.name,
+                        icon: category.icon,
+                        colorToken: category.colorToken,
+                        limitMinor: limitMinor,
+                        spentMinor: spentMinor,
+                        remainingMinor: limitMinor - spentMinor,
+                        spentRatio: spentRatio,
+                        elapsedMonthRatio: elapsedMonthRatio
+                    )
+                )
+            }
+
+            return paces.sorted { lhs, rhs in
+                if lhs.spentRatio != rhs.spentRatio {
+                    return lhs.spentRatio > rhs.spentRatio
+                }
+                if lhs.limitMinor != rhs.limitMinor {
+                    return lhs.limitMinor > rhs.limitMinor
+                }
+                return lhs.categoryName < rhs.categoryName
+            }
+        }
+    }
+
+    /// Aggregates monthly personal net expenses by `SpendIntent` (including untagged expenses).
+    public func spendIntentBreakdown(
+        ledgerID: UUID,
+        year: Int,
+        month: Int,
+        refundMode: RefundAttributionMode = .byOccurrenceMonth
+    ) throws -> [SpendIntentBreakdownItem] {
+        let range = try monthBounds(year: year, month: month)
+        return try database.reader.read { db in
+            let expenses = try Transaction
+                .filter(
+                    Column("ledger_id") == ledgerID.uuidString
+                        && Column("kind") == TransactionKind.expense.rawValue
+                        && Column("deleted_at") == nil
+                        && Column("occurred_at") >= range.startMs
+                        && Column("occurred_at") < range.endExclusiveMs
+                )
+                .fetchAll(db)
+            guard !expenses.isEmpty else { return [] }
+
+            let expenseIDs = expenses.map { $0.id.uuidString }
+            let refunds = try Transaction
+                .filter(
+                    Column("ledger_id") == ledgerID.uuidString
+                        && Column("kind") == TransactionKind.refund.rawValue
+                        && Column("deleted_at") == nil
+                        && expenseIDs.contains(Column("parent_transaction_id"))
+                )
+                .fetchAll(db)
+            var refundByParent: [UUID: Int64] = [:]
+            for refund in refunds {
+                guard let parentID = refund.parentTransactionID else { continue }
+                if refundMode == .byOccurrenceMonth {
+                    guard refund.occurredAt >= range.startMs && refund.occurredAt < range.endExclusiveMs else { continue }
+                }
+                refundByParent[parentID, default: 0] += refund.amountMinor
+            }
+
+            var amountByKey: [String: (intent: SpendIntent?, amount: Int64, count: Int)] = [:]
+            var totalMinor: Int64 = 0
+
+            for tx in expenses {
+                let refunded = refundByParent[tx.id] ?? 0
+                let personalMinor = max(0, tx.amountMinor - refunded - tx.reimbursableMinor + tx.writtenOffMinor)
+                guard personalMinor > 0 else { continue }
+                let key = tx.spendIntent?.rawValue ?? "untagged"
+                var current = amountByKey[key] ?? (tx.spendIntent, 0, 0)
+                current.amount += personalMinor
+                current.count += 1
+                amountByKey[key] = current
+                totalMinor += personalMinor
+            }
+
+            guard totalMinor > 0 else { return [] }
+            let orderedKeys = ["essential", "joy", "impulse", "social", "untagged"]
+            return orderedKeys.compactMap { key in
+                guard let bucket = amountByKey[key], bucket.amount > 0 else { return nil }
+                let ratio = Decimal(bucket.amount) / Decimal(totalMinor)
+                return SpendIntentBreakdownItem(
+                    intent: bucket.intent,
+                    label: bucket.intent?.displayName ?? "未标记",
+                    amountMinor: bucket.amount,
+                    count: bucket.count,
+                    shareRatio: ratio
+                )
+            }
+        }
+    }
+
     public func investmentPnL(
         ledgerID: UUID,
         fromMs: Int64,
