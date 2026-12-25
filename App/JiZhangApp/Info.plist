@@ -30,6 +30,8 @@
 	<string>用于语音一句话记账，实时转写消费内容（优先本机离线识别）。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>用于将您的中文语音转为文字并解析为账单草稿，默认优先端侧离线识别。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>仅在你主动点击定位打卡时记录消费地点与商圈，用于在本地生成个人消费足迹地图。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

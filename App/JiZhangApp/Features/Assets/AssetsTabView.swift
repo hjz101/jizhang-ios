@@ -16,6 +16,7 @@ struct AssetsTabView: View {
     @State private var pendingReimbursementCount: Int = 0
     @State private var installmentSummary: InstallmentSummary?
     @State private var wealthPanorama: WealthPanoramaSummary?
+    @State private var ownedItemsSummary: OwnedItemsSummary?
     @State private var errorMessage: String?
 
     @State private var showAccountForm = false
@@ -80,6 +81,7 @@ struct AssetsTabView: View {
                             }
                             pendingReceivablesCard(netWorthSummary.pendingReceivableMinor)
                             wealthPanoramaEntryCard
+                            ownedItemsEntryCard
                             installmentsEntryCard
                         }
 
@@ -567,6 +569,46 @@ struct AssetsTabView: View {
                         (market > 0 || loanDebt > 0)
                             ? "持仓 \(environment.maskedMoney(market, currencyCode: currencyCode)) · 贷款 \(environment.maskedMoney(loanDebt, currencyCode: currencyCode))"
                             : "管理股票/ETF/基金/黄金定投、房贷提前还款模拟与净资产曲线"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .liquidGlassTintedCard(tint: tint, padding: 14, cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var ownedItemsEntryCard: some View {
+        let count = ownedItemsSummary?.activeCount ?? 0
+        let daily = ownedItemsSummary?.totalDailyCostMinor ?? 0
+        let tint: Color = count > 0 ? .cyan : .secondary
+
+        return NavigationLink {
+            OwnedItemsView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "shippingbox.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(tint.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("我的物品 · 日均回本成本库")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(
+                        count > 0
+                            ? "\(count) 件服役中 · 综合日均成本 \(environment.maskedMoney(daily, currencyCode: currencyCode))/天"
+                            : "追踪数码/家电/年卡的日均成本、单次成本、质保与二手回血"
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1100,6 +1142,7 @@ struct AssetsTabView: View {
             }
             installmentSummary = try? environment.installmentPlanRepository.summary(ledgerID: ledgerID)
             wealthPanorama = try? environment.wealthRepository.wealthPanorama(ledgerID: ledgerID)
+            ownedItemsSummary = try? environment.ownedItemRepository.summary(ledgerID: ledgerID)
             errorMessage = nil
         } catch {
             errorMessage = friendlyAppError(error)

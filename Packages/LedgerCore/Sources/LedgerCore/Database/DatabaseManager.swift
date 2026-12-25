@@ -1147,6 +1147,119 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        // Phase 11 (v3.0): Owned items lifecycle, geo columns on transactions, special event projects, and gamification island.
+        migrator.registerMigration("v12_lifestyle_super_suite") { db in
+            try db.execute(sql: """
+                CREATE TABLE owned_items (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL CHECK (category IN ('electronics', 'appliance', 'clothing', 'fitness', 'transport', 'membership', 'hobby', 'other')),
+                    purchase_price_minor INTEGER NOT NULL CHECK (purchase_price_minor > 0),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    purchase_date_ms INTEGER NOT NULL,
+                    billing_mode TEXT NOT NULL DEFAULT 'by_day' CHECK (billing_mode IN ('by_day', 'by_use')),
+                    use_count INTEGER NOT NULL DEFAULT 1 CHECK (use_count >= 0),
+                    target_unit_cost_minor INTEGER NULL CHECK (target_unit_cost_minor IS NULL OR target_unit_cost_minor > 0),
+                    warranty_end_ms INTEGER NULL,
+                    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'idle', 'retired', 'sold')),
+                    sold_price_minor INTEGER NULL CHECK (sold_price_minor IS NULL OR sold_price_minor >= 0),
+                    sold_at_ms INTEGER NULL,
+                    linked_transaction_id TEXT NULL REFERENCES transactions(id),
+                    last_used_at_ms INTEGER NOT NULL,
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_owned_items_ledger_status
+                    ON owned_items(ledger_id, status, purchase_date_ms DESC);
+
+                ALTER TABLE transactions ADD COLUMN latitude REAL NULL;
+                ALTER TABLE transactions ADD COLUMN longitude REAL NULL;
+                ALTER TABLE transactions ADD COLUMN place_name TEXT NULL;
+                ALTER TABLE transactions ADD COLUMN district_name TEXT NULL;
+
+                CREATE INDEX idx_transactions_ledger_geo
+                    ON transactions(ledger_id, latitude, longitude)
+                    WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND deleted_at IS NULL;
+
+                CREATE TABLE special_projects (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    title TEXT NOT NULL,
+                    template_kind TEXT NOT NULL CHECK (template_kind IN ('travel', 'renovation', 'wedding', 'pet', 'moving', 'custom')),
+                    total_budget_minor INTEGER NOT NULL DEFAULT 0 CHECK (total_budget_minor >= 0),
+                    participant_count INTEGER NOT NULL DEFAULT 1 CHECK (participant_count >= 1),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    start_date_ms INTEGER NOT NULL,
+                    end_date_ms INTEGER NULL,
+                    is_completed INTEGER NOT NULL DEFAULT 0 CHECK (is_completed IN (0, 1)),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_special_projects_ledger
+                    ON special_projects(ledger_id, is_completed, created_at DESC);
+
+                CREATE TABLE project_stages (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES special_projects(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    budget_minor INTEGER NOT NULL DEFAULT 0 CHECK (budget_minor >= 0),
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE INDEX idx_project_stages_project
+                    ON project_stages(project_id, sort_order ASC);
+
+                CREATE TABLE project_expenses (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES special_projects(id) ON DELETE CASCADE,
+                    stage_id TEXT NULL REFERENCES project_stages(id) ON DELETE SET NULL,
+                    title TEXT NOT NULL,
+                    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+                    original_amount_minor INTEGER NULL,
+                    original_currency_code TEXT NULL,
+                    paid_by_name TEXT NULL,
+                    occurred_at_ms INTEGER NOT NULL,
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_project_expenses_project
+                    ON project_expenses(project_id, occurred_at_ms DESC);
+
+                CREATE TABLE gamification_profiles (
+                    ledger_id TEXT PRIMARY KEY REFERENCES ledgers(id),
+                    bonus_xp INTEGER NOT NULL DEFAULT 0 CHECK (bonus_xp >= 0),
+                    coins_spent INTEGER NOT NULL DEFAULT 0 CHECK (coins_spent >= 0),
+                    unlocked_items_json TEXT NOT NULL DEFAULT '[]',
+                    pet_name TEXT NOT NULL DEFAULT '玻玻',
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE finance_challenges (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    code TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    reward_xp INTEGER NOT NULL DEFAULT 100,
+                    reward_coins INTEGER NOT NULL DEFAULT 50,
+                    target_value INTEGER NOT NULL DEFAULT 7,
+                    start_date_ms INTEGER NOT NULL,
+                    duration_days INTEGER NOT NULL DEFAULT 7,
+                    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'claimed')),
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_finance_challenges_ledger
+                    ON finance_challenges(ledger_id, status, created_at DESC);
+                """)
+        }
+
         return migrator
     }
 }

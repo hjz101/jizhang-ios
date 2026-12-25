@@ -380,6 +380,7 @@ import Testing
     #expect(upgradedMigrations == [
         "v10_wealth_engine",
         "v11_couple_splits",
+        "v12_lifestyle_super_suite",
         "v1_initial_schema",
         "v2_external_unique_per_ledger",
         "v3_phase2_inbox_and_column_templates",

@@ -48,6 +48,7 @@ struct LedgerTabView: View {
     @State private var showSavingsTargetSheet: Bool = false
     @State private var showBudgetEditor: Bool = false
     @State private var showWorkProfileEditor: Bool = false
+    @State private var showVoiceConcierge: Bool = false
     @State private var pendingInboxCount: Int = 0
     @State private var transactions: [TransactionDetail] = []
     @State private var categoriesByID: [UUID: LedgerCore.Category] = [:]
@@ -190,6 +191,13 @@ struct LedgerTabView: View {
                             .accessibilityLabel(isBatchSelecting ? "退出批量多选" : "批量多选整理")
 
                             Button {
+                                showVoiceConcierge = true
+                            } label: {
+                                Image(systemName: "waveform.circle.fill")
+                            }
+                            .accessibilityLabel("AI 语音财务管家")
+
+                            Button {
                                 withAnimation(.snappy(duration: 0.18)) {
                                     environment.isPrivacyMaskEnabled.toggle()
                                 }
@@ -309,6 +317,9 @@ struct LedgerTabView: View {
                 ) {
                     loadData()
                 }
+            }
+            .sheet(isPresented: $showVoiceConcierge) {
+                VoiceConciergeSheet()
             }
             .sheet(isPresented: $showWorkProfileEditor) {
                 WorkProfileEditorSheet(

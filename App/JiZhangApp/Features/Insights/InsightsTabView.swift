@@ -108,6 +108,8 @@ struct InsightsTabView: View {
 
                         aiAnalystEntryBanner
 
+                        lifestyleSuperHubRow
+
                         if let errorMessage {
                             Text(errorMessage)
                                 .font(.footnote)
@@ -255,6 +257,61 @@ struct InsightsTabView: View {
             .liquidGlassTintedCard(tint: .purple, padding: 13, cornerRadius: 20)
         }
         .buttonStyle(.plain)
+    }
+
+    private var lifestyleSuperHubRow: some View {
+        HStack(spacing: 10) {
+            NavigationLink {
+                SpendingMapView()
+            } label: {
+                VStack(spacing: 6) {
+                    Image(systemName: "map.fill")
+                        .font(.title3)
+                        .foregroundStyle(.blue)
+                    Text("3D 足迹地图")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .liquidGlassTintedCard(tint: .blue, padding: 12, cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                SpecialProjectsView()
+            } label: {
+                VStack(spacing: 6) {
+                    Image(systemName: "airplane.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.orange)
+                    Text("专项项目账")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .liquidGlassTintedCard(tint: .orange, padding: 12, cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                FinanceIslandView()
+            } label: {
+                VStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.title3)
+                        .foregroundStyle(.cyan)
+                    Text("玻璃财务岛")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .liquidGlassTintedCard(tint: .cyan, padding: 12, cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private var insightsSectionSwitcher: some View {

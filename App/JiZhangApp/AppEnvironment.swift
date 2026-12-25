@@ -239,6 +239,11 @@ final class AppEnvironment {
     private(set) var installmentPlanRepository: InstallmentPlanRepository
     private(set) var wealthRepository: WealthRepository
     private(set) var coupleSplitRepository: CoupleSplitRepository
+    private(set) var ownedItemRepository: OwnedItemRepository
+    private(set) var geoSpendingService: GeoSpendingService
+    private(set) var specialProjectRepository: SpecialProjectRepository
+    private(set) var gamificationEngine: GamificationEngine
+    private(set) var voiceConciergeEngine: VoiceConciergeEngine
     private(set) var safeSQLAnalyticsEngine: SafeSQLAnalyticsEngine
     private(set) var cashflowSimulatorService: CashflowSimulatorService
     private(set) var companionEngine: CompanionCommentaryEngine
@@ -411,6 +416,11 @@ final class AppEnvironment {
         self.installmentPlanRepository = InstallmentPlanRepository(database: db)
         self.wealthRepository = WealthRepository(database: db)
         self.coupleSplitRepository = CoupleSplitRepository(database: db)
+        self.ownedItemRepository = OwnedItemRepository(database: db)
+        self.geoSpendingService = GeoSpendingService(database: db)
+        self.specialProjectRepository = SpecialProjectRepository(database: db)
+        self.gamificationEngine = GamificationEngine(database: db)
+        self.voiceConciergeEngine = VoiceConciergeEngine(database: db)
         self.safeSQLAnalyticsEngine = SafeSQLAnalyticsEngine(database: db)
         self.cashflowSimulatorService = CashflowSimulatorService(database: db)
         self.companionEngine = CompanionCommentaryEngine()
@@ -618,6 +628,11 @@ final class AppEnvironment {
         installmentPlanRepository = InstallmentPlanRepository(database: newDB)
         wealthRepository = WealthRepository(database: newDB)
         coupleSplitRepository = CoupleSplitRepository(database: newDB)
+        ownedItemRepository = OwnedItemRepository(database: newDB)
+        geoSpendingService = GeoSpendingService(database: newDB)
+        specialProjectRepository = SpecialProjectRepository(database: newDB)
+        gamificationEngine = GamificationEngine(database: newDB)
+        voiceConciergeEngine = VoiceConciergeEngine(database: newDB)
         safeSQLAnalyticsEngine = SafeSQLAnalyticsEngine(database: newDB)
         cashflowSimulatorService = CashflowSimulatorService(database: newDB)
         companionEngine = CompanionCommentaryEngine()
