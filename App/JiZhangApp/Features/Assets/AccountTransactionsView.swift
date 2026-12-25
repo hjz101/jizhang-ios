@@ -30,7 +30,24 @@ struct AccountTransactionsView: View {
     @State private var categoriesByID: [UUID: LedgerCore.Category] = [:]
     @State private var accountsByID: [UUID: Account] = [:]
     @State private var lifeRate: LifeHoursReferenceRate?
+    private struct QuickEntryLaunch: Identifiable {
+        let id = UUID()
+        let mode: EntryMode
+        let refundParent: TransactionDetail?
+        let reimbursementExpenseID: UUID?
+        let editingDetail: TransactionDetail?
+    }
+
+    private struct SalaryEditLaunch: Identifiable {
+        let id = UUID()
+        let recordID: UUID
+    }
+
     @State private var inspectedDetail: TransactionDetail?
+    @State private var pendingQuickEntry: QuickEntryLaunch?
+    @State private var activeQuickEntry: QuickEntryLaunch?
+    @State private var pendingSalaryRecordID: UUID?
+    @State private var activeSalaryEdit: SalaryEditLaunch?
     @State private var showCalibrationSheet = false
     @State private var showEditAccountSheet = false
     @State private var errorMessage: String?
@@ -182,18 +199,72 @@ struct AccountTransactionsView: View {
                 loadData()
             }
         }
-        .sheet(item: $inspectedDetail) { detail in
+        .sheet(item: $inspectedDetail, onDismiss: {
+            if let next = pendingQuickEntry {
+                pendingQuickEntry = nil
+                activeQuickEntry = next
+            } else if let recordID = pendingSalaryRecordID {
+                pendingSalaryRecordID = nil
+                activeSalaryEdit = SalaryEditLaunch(recordID: recordID)
+            }
+        }) { detail in
             TransactionDetailSheet(
                 detail: detail,
                 categoriesByID: categoriesByID,
                 accountsByID: accountsByID,
                 lifeRate: lifeRate,
-                onRequestEdit: { _ in inspectedDetail = nil },
-                onRequestEditSalary: { _ in inspectedDetail = nil },
-                onRequestRefund: { _ in inspectedDetail = nil },
-                onRequestReimbursement: { _ in inspectedDetail = nil },
+                onRequestEdit: { target in
+                    pendingQuickEntry = QuickEntryLaunch(
+                        mode: Self.entryMode(for: target.transaction.kind),
+                        refundParent: nil,
+                        reimbursementExpenseID: nil,
+                        editingDetail: target
+                    )
+                    inspectedDetail = nil
+                },
+                onRequestEditSalary: { recordID in
+                    pendingSalaryRecordID = recordID
+                    inspectedDetail = nil
+                },
+                onRequestRefund: { parent in
+                    pendingQuickEntry = QuickEntryLaunch(
+                        mode: .refund,
+                        refundParent: parent,
+                        reimbursementExpenseID: nil,
+                        editingDetail: nil
+                    )
+                    inspectedDetail = nil
+                },
+                onRequestReimbursement: { expenseID in
+                    pendingQuickEntry = QuickEntryLaunch(
+                        mode: .reimbursement,
+                        refundParent: nil,
+                        reimbursementExpenseID: expenseID,
+                        editingDetail: nil
+                    )
+                    inspectedDetail = nil
+                },
                 onMutated: { loadData() }
             )
+        }
+        .sheet(item: $activeQuickEntry) { launch in
+            QuickEntrySheet(
+                initialMode: launch.mode,
+                initialRefundParent: launch.refundParent,
+                initialReimbursementExpenseID: launch.reimbursementExpenseID,
+                editingDetail: launch.editingDetail
+            ) {
+                loadData()
+            }
+        }
+        .sheet(item: $activeSalaryEdit) { launch in
+            SalarySlipConfirmationSheet(
+                ledgerID: account.ledgerID,
+                currencyCode: currencyCode,
+                initialEditingRecordID: launch.recordID
+            ) {
+                loadData()
+            }
         }
         .task(id: "\(environment.refreshToken)-\(scope.rawValue)-\(selectedYear)-\(selectedMonth)") {
             loadData()
@@ -361,6 +432,18 @@ struct AccountTransactionsView: View {
             errorMessage = nil
         } catch {
             errorMessage = friendlyAppError(error)
+        }
+    }
+
+    private static func entryMode(for kind: TransactionKind) -> EntryMode {
+        switch kind {
+        case .expense: .expense
+        case .income: .income
+        case .transfer: .transfer
+        case .refund: .refund
+        case .reimbursementSettlement: .reimbursement
+        case .salaryCredit: .salary
+        case .balanceAdjustment: .expense
         }
     }
 

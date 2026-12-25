@@ -1,3 +1,4 @@
+import Charts
 import LedgerCore
 import SwiftUI
 
@@ -9,6 +10,7 @@ struct AssetsTabView: View {
 
     @State private var activeLedger: Ledger?
     @State private var netWorthSummary: NetWorthSummary?
+    @State private var netWorthTrend: [NetWorthTrendPoint] = []
     @State private var accountSnapshots: [AccountBalanceSnapshot] = []
     @State private var creditCardSummaries: [UUID: CreditCardCycleSummary] = [:]
     @State private var pendingReimbursementCount: Int = 0
@@ -71,6 +73,9 @@ struct AssetsTabView: View {
                     LazyVStack(spacing: 14) {
                         if let netWorthSummary {
                             netWorthHeroCard(netWorthSummary)
+                            if netWorthTrend.count >= 2 {
+                                netWorthTrendCard
+                            }
                             pendingReceivablesCard(netWorthSummary.pendingReceivableMinor)
                         }
 
@@ -350,6 +355,103 @@ struct AssetsTabView: View {
         } catch {
             errorMessage = friendlyAppError(error)
         }
+    }
+
+    private var netWorthTrendCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let expenseColor = environment.themeAccent.expenseColor(for: colorScheme)
+        let firstVal = netWorthTrend.first?.netWorthMinor ?? 0
+        let lastVal = netWorthTrend.last?.netWorthMinor ?? 0
+        let deltaMinor = lastVal - firstVal
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Label("近 6 个月净资产走势", systemImage: "chart.line.uptrend.xyaxis")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(
+                    environment.isPrivacyMaskEnabled
+                        ? "¥****"
+                        : Money.format(deltaMinor, currencyCode: currencyCode, showSign: true)
+                )
+                .font(.caption.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(deltaMinor >= 0 ? incomeColor : expenseColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule()
+                        .fill((deltaMinor >= 0 ? incomeColor : expenseColor).opacity(colorScheme == .dark ? 0.20 : 0.12))
+                )
+            }
+
+            if environment.isPrivacyMaskEnabled {
+                HStack(spacing: 8) {
+                    Image(systemName: "eye.slash.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("已开启金额隐私打码，点击右上角眼睛图标可查看净资产曲线。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 10)
+            } else {
+                Chart(netWorthTrend) { point in
+                    let amountDouble = NSDecimalNumber(decimal: Decimal(point.netWorthMinor) / Decimal(100)).doubleValue
+                    let label = "\(point.month)月"
+                    AreaMark(
+                        x: .value("月份", label),
+                        y: .value("净资产", amountDouble)
+                    )
+                    .interpolationMethod(.catmullRom)
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [accent.opacity(0.28), accent.opacity(0.02)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                    LineMark(
+                        x: .value("月份", label),
+                        y: .value("净资产", amountDouble)
+                    )
+                    .interpolationMethod(.catmullRom)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .foregroundStyle(accent)
+
+                    PointMark(
+                        x: .value("月份", label),
+                        y: .value("净资产", amountDouble)
+                    )
+                    .symbolSize(24)
+                    .foregroundStyle(accent)
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading) { value in
+                        AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+                        AxisValueLabel {
+                            if let num = value.as(Double.self) {
+                                Text(Self.compactAxisAmount(num))
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                }
+                .frame(height: 130)
+            }
+        }
+        .cardContainerStyle(padding: 16, cornerRadius: 22)
+    }
+
+    private static func compactAxisAmount(_ value: Double) -> String {
+        let absVal = abs(value)
+        if absVal >= 10_000 {
+            return String(format: "%.1fw", value / 10_000)
+        }
+        return String(format: "%.0f", value)
     }
 
     private func netWorthHeroCard(_ summary: NetWorthSummary) -> some View {
@@ -831,6 +933,11 @@ struct AssetsTabView: View {
             )
             accountSnapshots = snapshots
             netWorthSummary = try environment.accountRepository.netWorth(ledgerID: ledgerID)
+            netWorthTrend = (try? environment.insightsService.netWorthTrend(
+                ledgerID: ledgerID,
+                months: 6,
+                referenceDate: Date()
+            )) ?? []
             pendingReimbursementCount = try environment.transactionRepository
                 .listPendingReimbursements(ledgerID: ledgerID).count
 

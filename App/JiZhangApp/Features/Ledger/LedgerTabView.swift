@@ -43,6 +43,7 @@ struct LedgerTabView: View {
     @State private var activeWorkProfiles: [WorkProfile] = []
     @State private var unloggedWorkProfiles: [WorkProfile] = []
     @State private var reflectionSummary: SpendReflectionSummary?
+    @State private var dueRecurringBills: [UpcomingRecurringBill] = []
     @State private var dashboardCommentary: CompanionCommentary?
     @State private var showSavingsTargetSheet: Bool = false
     @State private var showBudgetEditor: Bool = false
@@ -173,6 +174,10 @@ struct LedgerTabView: View {
 
                         if pendingInboxCount > 0 {
                             pendingInboxBanner
+                        }
+
+                        if !dueRecurringBills.isEmpty {
+                            dueRecurringBillsBanner
                         }
 
                         if activeLedger?.kind == .personal,
@@ -814,6 +819,81 @@ struct LedgerTabView: View {
         .buttonStyle(.plain)
     }
 
+    private var dueRecurringBillsBanner: some View {
+        let firstBill = dueRecurringBills[0]
+        let tint: Color = firstBill.isOverdue ? .red : .orange
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "repeat.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(tint.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(dueRecurringBills.count > 1 ? "到期固定账单 (\(dueRecurringBills.count))" : "固定账单到期：\(firstBill.rule.title)")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(
+                        "\(firstBill.isOverdue ? "已逾期" : "今日到期") · \(environment.maskedMoney(firstBill.rule.amountMinor, currencyCode: firstBill.rule.currencyCode))"
+                            + (dueRecurringBills.count > 1 ? " 等 \(dueRecurringBills.count) 笔" : "")
+                    )
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    postDueBillNow(firstBill)
+                } label: {
+                    Text("一键入账")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(tint))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if dueRecurringBills.count > 1 {
+                NavigationLink {
+                    RecurringRulesView()
+                } label: {
+                    HStack {
+                        Text("查看全部 \(dueRecurringBills.count) 笔到期规则")
+                            .font(.caption2.weight(.semibold))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                    }
+                    .foregroundStyle(tint)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .liquidGlassTintedCard(tint: tint, padding: 14, cornerRadius: 22)
+    }
+
+    private func postDueBillNow(_ bill: UpcomingRecurringBill) {
+        do {
+            _ = try environment.recurringRuleRepository.postDueRule(
+                id: bill.rule.id,
+                actorID: environment.localUserID
+            )
+            environment.notifyMutation()
+            loadData()
+        } catch {
+            errorMessage = QuickEntrySheet.friendlyError(error)
+        }
+    }
+
     private func dueReflectionBanner(count: Int) -> some View {
         let tint = Color.purple
         return NavigationLink {
@@ -1010,6 +1090,11 @@ struct LedgerTabView: View {
             guard let ledgerID = ledger?.id else { return }
 
             pendingInboxCount = try environment.pendingInboxRepository.pendingCount(ledgerID: ledgerID)
+            dueRecurringBills = (try? environment.recurringRuleRepository.upcomingBills(
+                ledgerID: ledgerID,
+                withinDays: 0,
+                referenceDate: Date()
+            ))?.filter { $0.rule.kind != .salaryCredit } ?? []
             refreshWorkLogReminder(for: ledger)
 
             let allCategories = try environment.ledgerRepository.listCategories(

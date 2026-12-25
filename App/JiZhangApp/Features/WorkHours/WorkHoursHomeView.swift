@@ -1,3 +1,4 @@
+import Charts
 import LedgerCore
 import SwiftUI
 
@@ -13,6 +14,7 @@ struct WorkHoursHomeView: View {
     @State private var displayYear: Int
     @State private var displayMonth: Int
     @State private var summary: MonthlyWorkSummary?
+    @State private var hourlyTrend: [WorkLogRepository.MonthlyTrendPoint] = []
     @State private var monthlyLogs: [WorkLog] = []
     @State private var todayLog: WorkLog?
     @State private var unsettledLogsCount: Int = 0
@@ -107,6 +109,9 @@ struct WorkHoursHomeView: View {
                             selectedProfileActionsRow(profile)
                             if let summary {
                                 summaryCard(summary: summary, profile: profile)
+                            }
+                            if hourlyTrend.contains(where: { $0.actualHourlyRateMinor != nil }) {
+                                hourlyTrendCard(profile: profile)
                             }
                             todayActionStrip(profile: profile)
                             monthlyLogsSection(profile: profile)
@@ -851,6 +856,82 @@ struct WorkHoursHomeView: View {
         displayMonth = next.month
     }
 
+    private func hourlyTrendCard(profile: WorkProfile) -> some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let standardRate = hourlyTrend.last?.standardHourlyRateMinor ?? 0
+        let standardDouble = NSDecimalNumber(decimal: Decimal(standardRate) / Decimal(100)).doubleValue
+        let loggedPoints = hourlyTrend.filter { $0.actualHourlyRateMinor != nil }
+        let latestActual = loggedPoints.last?.actualHourlyRateMinor
+        let isDiluted = latestActual.map { standardRate > 0 && $0 < standardRate } ?? false
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("近 6 个月实际时薪趋势", systemImage: "chart.xyaxis.line")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if isDiluted {
+                    Text("加班拉低时薪")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.orange.opacity(colorScheme == .dark ? 0.22 : 0.12)))
+                } else if standardRate > 0 {
+                    Text("基准 \(Money.format(standardRate, currencyCode: profile.currencyCode))/h")
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Chart {
+                if standardRate > 0 {
+                    RuleMark(y: .value("标准时薪", standardDouble))
+                        .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
+                        .foregroundStyle(Color.secondary.opacity(0.65))
+                }
+                ForEach(loggedPoints) { point in
+                    if let actualMinor = point.actualHourlyRateMinor {
+                        let actualDouble = NSDecimalNumber(decimal: Decimal(actualMinor) / Decimal(100)).doubleValue
+                        let label = "\(point.month)月"
+                        LineMark(
+                            x: .value("月份", label),
+                            y: .value("实际时薪", actualDouble)
+                        )
+                        .interpolationMethod(.catmullRom)
+                        .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .foregroundStyle(accent)
+
+                        PointMark(
+                            x: .value("月份", label),
+                            y: .value("实际时薪", actualDouble)
+                        )
+                        .symbolSize(28)
+                        .foregroundStyle(actualMinor < standardRate ? Color.orange : accent)
+                    }
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+                    AxisValueLabel {
+                        if let v = value.as(Double.self) {
+                            Text("¥\(Int(v.rounded()))")
+                                .font(.caption2)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+            }
+            .frame(height: 120)
+
+            Text("虚线为标准时薪基准，橙点表示当月因加班实际时薪低于基准。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .cardContainerStyle(padding: 16, cornerRadius: 22)
+    }
+
     private func loadData() {
         guard !environment.isDatabaseUnavailable else { return }
         do {
@@ -903,6 +984,12 @@ struct WorkHoursHomeView: View {
                 year: displayYear,
                 month: displayMonth
             )
+            hourlyTrend = (try? environment.workLogRepository.monthlyTrend(
+                profileID: profile.id,
+                months: 6,
+                referenceYear: displayYear,
+                referenceMonth: displayMonth
+            )) ?? []
             let range = WorkHoursFormat.yearMonthRange(year: displayYear, month: displayMonth)
             monthlyLogs = try environment.workLogRepository.listLogs(
                 profileID: profile.id,
