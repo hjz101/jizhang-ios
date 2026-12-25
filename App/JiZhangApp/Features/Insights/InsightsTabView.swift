@@ -28,6 +28,11 @@ struct InsightsTabView: View {
     @State private var workAllocation: WorkHoursAllocationSummary?
     @State private var reflectionSummary: SpendReflectionSummary?
     @State private var wishlistSummary: CoolingWishlistSummary?
+    @State private var savingGoalsSummary: SavingGoalsSummary?
+    @State private var noSpendSummary: NoSpendStreakSummary?
+    @State private var selectedDayTransactions: [TransactionDetail] = []
+    @State private var selectedDayWorkMinutes: Int = 0
+    @State private var categoriesByID: [UUID: LedgerCore.Category] = [:]
 
     @State private var selectedDay: DailySpendPoint?
     @State private var showBudgetEditor = false
@@ -89,6 +94,8 @@ struct InsightsTabView: View {
                         spendReflectionOverviewCard
 
                         coolingWishlistOverviewCard
+
+                        savingGoalsOverviewCard
 
                         if !intentBreakdown.isEmpty {
                             spendIntentBreakdownCard
@@ -1111,7 +1118,7 @@ struct InsightsTabView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("每日消费热力图")
+                Text("每日消费热力图与零消费打卡")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if let selectedDay {
@@ -1120,8 +1127,36 @@ struct InsightsTabView: View {
                         .monospacedDigit()
                         .foregroundStyle(.orange)
                 } else {
-                    Text("轻点日期查看金额")
+                    Text("轻点日期看当天明细")
                         .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let noSpendSummary, noSpendSummary.elapsedDaysCount > 0 {
+                let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+                HStack(spacing: 8) {
+                    Label("零消费 \(noSpendSummary.noSpendDaysCount)/\(noSpendSummary.elapsedDaysCount) 天", systemImage: "leaf.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(incomeColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(incomeColor.opacity(0.14)))
+
+                    if noSpendSummary.currentStreakDays > 0 {
+                        Text("连打卡 \(noSpendSummary.currentStreakDays) 天")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.teal)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.teal.opacity(0.14)))
+                    }
+
+                    Spacer()
+
+                    Text("最长连续 \(noSpendSummary.longestStreakDays) 天")
+                        .font(.caption2)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
             }
@@ -1142,30 +1177,76 @@ struct InsightsTabView: View {
                 ForEach(dailyHeatmap) { point in
                     let intensity = heatIntensity(value: point.netExpenseMinor, maxValue: maxDaily)
                     let isSelected = selectedDay?.id == point.id
+                    let isElapsedNoSpend = point.netExpenseMinor <= 0 && (noSpendSummary?.elapsedDaysCount ?? 0) >= point.day
                     Button {
                         selectedDay = point
+                        loadSelectedDayDetails(point)
                     } label: {
-                        Text("\(point.day)")
-                            .font(.caption2.weight(point.netExpenseMinor > 0 ? .semibold : .regular))
-                            .monospacedDigit()
-                            .foregroundStyle(intensity > 0.55 ? .white : .primary)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 34)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(
-                                        point.netExpenseMinor > 0
-                                            ? Color.orange.opacity(0.18 + intensity * 0.82)
-                                            : Color.primary.opacity(0.04)
-                                    )
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2)
-                            )
+                        ZStack(alignment: .bottom) {
+                            Text("\(point.day)")
+                                .font(.caption2.weight(point.netExpenseMinor > 0 ? .semibold : .regular))
+                                .monospacedDigit()
+                                .foregroundStyle(intensity > 0.55 ? .white : .primary)
+                            if isElapsedNoSpend {
+                                Circle()
+                                    .fill(environment.themeAccent.incomeColor(for: colorScheme))
+                                    .frame(width: 4, height: 4)
+                                    .offset(y: 7)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(
+                                    point.netExpenseMinor > 0
+                                        ? Color.orange.opacity(0.18 + intensity * 0.82)
+                                        : (isElapsedNoSpend ? Color.green.opacity(colorScheme == .dark ? 0.14 : 0.08) : Color.primary.opacity(0.04))
+                                )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2)
+                        )
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(point.dateString) 净支出 \(Money.format(point.netExpenseMinor, currencyCode: currencyCode))")
+                }
+            }
+
+            if let selectedDay {
+                Divider().opacity(0.45)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("\(selectedDay.dateString) 明细")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        if selectedDayWorkMinutes > 0 {
+                            Label("当日工时 \(LifeHoursFormatter.formatCompact(minutes: Int64(selectedDayWorkMinutes)))", systemImage: "clock.fill")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.teal)
+                        }
+                    }
+
+                    if selectedDayTransactions.isEmpty {
+                        Text("这一天没有支出记录，妥妥的零消费日！")
+                            .font(.caption2)
+                            .foregroundStyle(environment.themeAccent.incomeColor(for: colorScheme))
+                    } else {
+                        ForEach(Array(selectedDayTransactions.prefix(8)), id: \.transaction.id) { detail in
+                            let tx = detail.transaction
+                            let catName = tx.categoryID.flatMap { categoriesByID[$0]?.name } ?? "未分类"
+                            HStack(spacing: 8) {
+                                Text(tx.merchant?.isEmpty == false ? tx.merchant! : catName)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(Money.format(tx.amountMinor, currencyCode: tx.currencyCode))
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1433,6 +1514,69 @@ struct InsightsTabView: View {
         }
     }
 
+    private var savingGoalsOverviewCard: some View {
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let summary = savingGoalsSummary
+
+        return NavigationLink {
+            SavingGoalsView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "banknote.fill")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(incomeColor)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(incomeColor.opacity(0.14)))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("攒钱罐（储蓄目标）")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    if let summary, summary.activeCount > 0 {
+                        Text("已攒 \(environment.maskedMoney(summary.totalSavedMinor, currencyCode: currencyCode)) / \(environment.maskedMoney(summary.totalTargetMinor, currencyCode: currencyCode)) · \(summary.activeCount) 个目标")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("设定应急金或心愿目标，把拔草省下的钱直接存进去")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .cardContainerStyle(padding: 14, cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func loadSelectedDayDetails(_ point: DailySpendPoint) {
+        guard let ledgerID = activeLedger?.id else { return }
+        let cal = Self.gregorianCalendar
+        guard let dayStart = cal.date(from: DateComponents(year: selectedYear, month: selectedMonth, day: point.day)),
+              let nextDay = cal.date(byAdding: .day, value: 1, to: dayStart) else {
+            selectedDayTransactions = []
+            selectedDayWorkMinutes = 0
+            return
+        }
+        let fromMs = Int64((dayStart.timeIntervalSince1970 * 1000).rounded())
+        let toMs = Int64((nextDay.timeIntervalSince1970 * 1000).rounded()) - 1
+        let txs = (try? environment.transactionRepository.fetchLedgerTransactions(ledgerID: ledgerID, fromMs: fromMs, toMs: toMs)) ?? []
+        selectedDayTransactions = txs.filter { $0.transaction.kind == .expense }
+        let profiles = (try? environment.workLogRepository.listProfiles(ledgerID: ledgerID, includeInactive: true)) ?? []
+        var totalMins = 0
+        for profile in profiles {
+            let logs = (try? environment.workLogRepository.listLogs(profileID: profile.id, fromDate: point.dateString, toDate: point.dateString)) ?? []
+            totalMins += logs.reduce(0) { $0 + $1.regularMinutes + $1.overtimeMinutes }
+        }
+        selectedDayWorkMinutes = totalMins
+    }
+
     private func shiftMonth(by delta: Int) {
         let comps = DateComponents(year: selectedYear, month: selectedMonth + delta, day: 1)
         if let date = Self.gregorianCalendar.date(from: comps) {
@@ -1473,8 +1617,20 @@ struct InsightsTabView: View {
                 month: selectedMonth,
                 refundMode: refundMode
             )
+            noSpendSummary = environment.insightsService.noSpendStreakSummary(
+                from: dailyHeatmap,
+                year: selectedYear,
+                month: selectedMonth,
+                referenceDate: Date()
+            )
             if let currentDay = selectedDay {
                 selectedDay = dailyHeatmap.first(where: { $0.id == currentDay.id })
+                if let refreshed = selectedDay {
+                    loadSelectedDayDetails(refreshed)
+                } else {
+                    selectedDayTransactions = []
+                    selectedDayWorkMinutes = 0
+                }
             }
             budgetPace = try environment.insightsService.budgetPace(
                 ledgerID: ledgerID,
@@ -1495,6 +1651,8 @@ struct InsightsTabView: View {
                 direction: .expense,
                 includeDeleted: false
             )
+            let allCats = (try? environment.ledgerRepository.listCategories(ledgerID: ledgerID, direction: nil, includeDeleted: true)) ?? []
+            categoriesByID = Dictionary(uniqueKeysWithValues: allCats.map { ($0.id, $0) })
             intentBreakdown = try environment.insightsService.spendIntentBreakdown(
                 ledgerID: ledgerID,
                 year: selectedYear,
@@ -1545,6 +1703,7 @@ struct InsightsTabView: View {
                 month: selectedMonth
             )
             wishlistSummary = try? environment.coolingWishlistRepository.summary(ledgerID: ledgerID)
+            savingGoalsSummary = try? environment.savingGoalRepository.summary(ledgerID: ledgerID)
 
             if ledger?.kind == .personal {
                 annualCompensation = try environment.salaryRepository.annualSummary(

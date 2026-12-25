@@ -197,8 +197,8 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
                     comps.timeZone = cal.timeZone
 
                     let content = UNMutableNotificationContent()
-                    content.title = "固定账单即将到期：\(bill.rule.title)"
-                    content.body = "预计支出 \(Money.format(bill.rule.amountMinor, currencyCode: bill.rule.currencyCode))（提前 \(daysBefore) 天提醒），记得核对是否续订。"
+                    content.title = "续费防扣费提醒：\(bill.rule.title)"
+                    content.body = "将在 \(daysBefore) 天后扣款 \(Money.format(bill.rule.amountMinor, currencyCode: bill.rule.currencyCode))，如不再使用请提前关闭自动续费。"
                     content.sound = .default
 
                     let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)

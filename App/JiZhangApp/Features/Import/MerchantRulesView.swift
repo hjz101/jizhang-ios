@@ -251,6 +251,15 @@ struct MerchantRulesView: View {
                         .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06)))
                 }
 
+                if let defaultIntent = rule.defaultSpendIntent {
+                    Text(defaultIntent.displayName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.orange.opacity(0.14)))
+                }
+
                 Spacer(minLength: 0)
 
                 Text("权重 \(rule.manualWeight) · 命中 \(rule.hitCount)")
@@ -304,6 +313,7 @@ private struct MerchantRuleFormSheet: View {
     @State private var direction: CategoryDirection
     @State private var targetCategoryID: UUID?
     @State private var defaultAccountID: UUID?
+    @State private var defaultSpendIntent: SpendIntent?
     @State private var manualWeight: Int
     @State private var errorMessage: String?
 
@@ -331,6 +341,7 @@ private struct MerchantRuleFormSheet: View {
         _direction = State(initialValue: initialDirection)
         _targetCategoryID = State(initialValue: initialCategory)
         _defaultAccountID = State(initialValue: editingRule?.defaultAccountID)
+        _defaultSpendIntent = State(initialValue: editingRule?.defaultSpendIntent)
         _manualWeight = State(initialValue: max(1, editingRule?.manualWeight ?? 1))
     }
 
@@ -490,6 +501,27 @@ private struct MerchantRuleFormSheet: View {
                             .padding(.horizontal, 14)
                             .frame(minHeight: 46)
 
+                            if direction == .expense {
+                                Divider().padding(.leading, 14).opacity(0.55)
+
+                                HStack {
+                                    Text("默认消费意图")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Picker("默认消费意图", selection: $defaultSpendIntent) {
+                                        Text("不指定").tag(SpendIntent?.none)
+                                        ForEach(SpendIntent.allCases, id: \.self) { intent in
+                                            Text(intent.displayName).tag(SpendIntent?.some(intent))
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.menu)
+                                }
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 46)
+                            }
+
                             Divider().padding(.leading, 14).opacity(0.55)
 
                             Stepper(value: $manualWeight, in: 1...99) {
@@ -552,6 +584,7 @@ private struct MerchantRuleFormSheet: View {
                 matchType: matchType,
                 targetCategoryID: targetCategoryID,
                 defaultAccountID: defaultAccountID,
+                defaultSpendIntent: direction == .expense ? defaultSpendIntent : nil,
                 manualWeight: manualWeight
             )
             environment.notifyMutation()

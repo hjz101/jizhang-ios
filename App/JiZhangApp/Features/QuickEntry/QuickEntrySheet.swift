@@ -1,5 +1,7 @@
 import LedgerCore
+import PhotosUI
 import SwiftUI
+import UIKit
 
 enum EntryMode: String, CaseIterable, Identifiable {
     case expense
@@ -58,6 +60,9 @@ struct QuickEntrySheet: View {
     @State private var selectedCategoryID: UUID?
     @State private var selectedAccountID: UUID?
     @State private var toAccountID: UUID?
+    @State private var selectedEntryCurrencyCode: String = "CNY"
+    @State private var pendingAttachmentImages: [UIImage] = []
+    @State private var pendingPhotoPickerItem: PhotosPickerItem?
 
     @State private var splitDrafts: [SplitDraft] = []
     @State private var isShowingSplitEditor: Bool = false
@@ -635,11 +640,17 @@ struct QuickEntrySheet: View {
 
                 if showExtraDetails {
                     Divider().padding(.leading, 14)
+                    currencyConversionRow
+                    Divider().padding(.leading, 14)
                     dateRow
                     Divider().padding(.leading, 14)
                     textInputRow(label: "商户", icon: "storefront", placeholder: "可选", text: $merchant, focus: .merchant)
                     Divider().padding(.leading, 14)
                     textInputRow(label: "备注", icon: "note.text", placeholder: "可选", text: $note, focus: .note)
+                    if editingDetail == nil {
+                        Divider().padding(.leading, 14)
+                        pendingAttachmentRow
+                    }
                 }
             }
             .cardContainerStyle(padding: 0)
@@ -1844,12 +1855,13 @@ struct QuickEntrySheet: View {
             errorMessage = "请先创建并选择付款账户"
             return
         }
-        guard case .success(let amountMinor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true) else {
+        guard case .success(let rawMinor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true) else {
             errorMessage = "请输入大于 0 的有效金额"
             return
         }
 
         do {
+            let (amountMinor, origMinor, origCode) = try resolveConvertedAmount(rawMinor: rawMinor)
             let occurredMs = Self.timestampMs(occurredAt)
             guard let resolved = buildExpensePayload(amountMinor: amountMinor) else { return }
 
@@ -1865,9 +1877,12 @@ struct QuickEntrySheet: View {
                     merchant: merchant.nonEmpty,
                     note: note.nonEmpty,
                     spendIntent: selectedSpendIntent,
+                    originalAmountMinor: origMinor,
+                    originalCurrencyCode: origCode,
                     actorID: environment.localUserID
                 )
             )
+            savePendingAttachments(for: created.id, ledgerID: ledgerID)
             environment.lastUsedAccountID = accountID
             let enqueued = try? environment.spendReflectionRepository.enqueueIfEligible(
                 transactionID: created.id,
@@ -1924,13 +1939,14 @@ struct QuickEntrySheet: View {
             errorMessage = "请先创建并选择入账账户"
             return
         }
-        guard case .success(let amountMinor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true) else {
+        guard case .success(let rawMinor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true) else {
             errorMessage = "请输入大于 0 的有效金额"
             return
         }
 
         do {
-            _ = try environment.transactionRepository.createIncome(
+            let (amountMinor, origMinor, origCode) = try resolveConvertedAmount(rawMinor: rawMinor)
+            let created = try environment.transactionRepository.createIncome(
                 CreateIncomeInput(
                     ledgerID: ledgerID,
                     accountID: accountID,
@@ -1938,14 +1954,129 @@ struct QuickEntrySheet: View {
                     amountMinor: amountMinor,
                     occurredAtMs: Self.timestampMs(occurredAt),
                     note: note.nonEmpty,
+                    originalAmountMinor: origMinor,
+                    originalCurrencyCode: origCode,
                     actorID: environment.localUserID
                 )
             )
+            savePendingAttachments(for: created.id, ledgerID: ledgerID)
             environment.lastUsedAccountID = accountID
             finishMutation(dismissAfter: dismissAfter, banner: "已记录收入 \(Money.format(amountMinor, currencyCode: currencyCode))")
         } catch {
             errorMessage = Self.friendlyError(error)
         }
+    }
+
+    private var currencyConversionRow: some View {
+        let foreignPreview: String? = {
+            guard selectedEntryCurrencyCode != currencyCode,
+                  case .success(let rawMinor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true),
+                  let rateMicros = try? environment.exchangeRateRepository.rateMicros(for: selectedEntryCurrencyCode) else {
+                return nil
+            }
+            let converted = ExchangeRateRepository.convertToBaseMinor(originalMinor: rawMinor, rateToBaseMicros: rateMicros)
+            return "折合 \(Money.format(converted, currencyCode: currencyCode))"
+        }()
+
+        return HStack(spacing: 8) {
+            Label("币种", systemImage: "globe")
+                .foregroundStyle(.primary)
+            if let foreignPreview {
+                Text(foreignPreview)
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.indigo)
+            }
+            Spacer()
+            Picker("币种", selection: $selectedEntryCurrencyCode) {
+                ForEach(CurrencyMetadata.supported) { meta in
+                    Text("\(meta.code) \(meta.chineseName)").tag(meta.code)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 46)
+    }
+
+    private var pendingAttachmentRow: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("小票图片（\(pendingAttachmentImages.count)/\(AttachmentRepository.maxAttachmentsPerTransaction)）", systemImage: "photo.on.rectangle")
+                    .foregroundStyle(.primary)
+                Spacer()
+                if pendingAttachmentImages.count < AttachmentRepository.maxAttachmentsPerTransaction {
+                    PhotosPicker(selection: $pendingPhotoPickerItem, matching: .images) {
+                        Text("+ 添加")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if !pendingAttachmentImages.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(pendingAttachmentImages.enumerated()), id: \.offset) { idx, img in
+                            ZStack(alignment: .topTrailing) {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 56, height: 56)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                Button {
+                                    pendingAttachmentImages.remove(at: idx)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.white, .black.opacity(0.65))
+                                }
+                                .offset(x: 4, y: -4)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .onChange(of: pendingPhotoPickerItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data),
+                   pendingAttachmentImages.count < AttachmentRepository.maxAttachmentsPerTransaction {
+                    pendingAttachmentImages.append(image)
+                }
+                pendingPhotoPickerItem = nil
+            }
+        }
+    }
+
+    private func resolveConvertedAmount(rawMinor: Int64) throws -> (baseMinor: Int64, originalMinor: Int64?, originalCode: String?) {
+        if selectedEntryCurrencyCode == currencyCode {
+            return (rawMinor, nil, nil)
+        }
+        let rateMicros = try environment.exchangeRateRepository.rateMicros(for: selectedEntryCurrencyCode)
+        let converted = ExchangeRateRepository.convertToBaseMinor(originalMinor: rawMinor, rateToBaseMicros: rateMicros)
+        return (converted, rawMinor, selectedEntryCurrencyCode)
+    }
+
+    private func savePendingAttachments(for transactionID: UUID, ledgerID: UUID) {
+        guard !pendingAttachmentImages.isEmpty else { return }
+        for img in pendingAttachmentImages.prefix(AttachmentRepository.maxAttachmentsPerTransaction) {
+            if let saved = try? AttachmentStorage.saveCompressedJPEG(image: img, in: environment.attachmentsDirectoryURL) {
+                _ = try? environment.attachmentRepository.addAttachment(
+                    ledgerID: ledgerID,
+                    transactionID: transactionID,
+                    fileName: saved.fileName,
+                    byteSize: saved.byteSize
+                )
+            }
+        }
+        pendingAttachmentImages = []
     }
 
     private func saveTransfer(dismissAfter: Bool) {

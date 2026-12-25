@@ -69,7 +69,10 @@ struct LedgerTabView: View {
     @State private var salaryEditContext: SalaryEditContext?
     @State private var workLogCheckInContext: WorkLogCheckInContext?
     @State private var pendingSalaryDeleteDetail: TransactionDetail?
+    @State private var detectedClipboardEntry: DetectedClipboardEntry?
+    @State private var clipboardEditText: String?
     @State private var errorMessage: String?
+    @Environment(\.scenePhase) private var scenePhase
 
     private static let gregorianCalendar = Calendar(identifier: .gregorian)
     private static let searchLimit = 200
@@ -171,6 +174,34 @@ struct LedgerTabView: View {
                         }
 
                         searchAndFilterCard
+
+                        if let autoPostSummary = environment.latestAutoPostSummary {
+                            HStack(spacing: 10) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(environment.themeAccent.incomeColor(for: colorScheme))
+                                Text(autoPostSummary)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Button {
+                                    environment.latestAutoPostSummary = nil
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .liquidGlassTintedCard(
+                                tint: environment.themeAccent.incomeColor(for: colorScheme),
+                                padding: 12,
+                                cornerRadius: 18
+                            )
+                        }
+
+                        if let clipEntry = detectedClipboardEntry {
+                            clipboardBanner(clipEntry)
+                        }
 
                         if pendingInboxCount > 0 {
                             pendingInboxBanner
@@ -335,6 +366,30 @@ struct LedgerTabView: View {
                         loadData()
                     }
                 )
+            }
+            .sheet(
+                isPresented: Binding(
+                    get: { clipboardEditText != nil },
+                    set: { if !$0 { clipboardEditText = nil } }
+                )
+            ) {
+                NaturalLanguageEntrySheet(initialText: clipboardEditText) {
+                    detectedClipboardEntry = nil
+                    clipboardEditText = nil
+                    loadData()
+                }
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    checkClipboardForEntry()
+                }
+            }
+            .onChange(of: environment.pendingSpotlightTransactionID) { _, newID in
+                openSpotlightTransactionIfNeeded(newID)
+            }
+            .onAppear {
+                checkClipboardForEntry()
+                openSpotlightTransactionIfNeeded(environment.pendingSpotlightTransactionID)
             }
             .sheet(item: $salaryEditContext) { context in
                 SalarySlipConfirmationSheet(
@@ -879,6 +934,145 @@ struct LedgerTabView: View {
             }
         }
         .liquidGlassTintedCard(tint: tint, padding: 14, cornerRadius: 22)
+    }
+
+    private func clipboardBanner(_ entry: DetectedClipboardEntry) -> some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.on.clipboard.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent)
+                Text("\(entry.sourceLabel)：\(entry.merchant) \(Money.format(entry.amountMinor, currencyCode: currencyCode))")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    ClipboardSmartDetector.shared.markDismissed(entry)
+                    detectedClipboardEntry = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    quickSaveClipboardEntry(entry)
+                } label: {
+                    Text("一键入账")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(accent))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    clipboardEditText = entry.rawText
+                } label: {
+                    Text("编辑详情")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(accent.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+        }
+        .liquidGlassTintedCard(tint: accent, padding: 12, cornerRadius: 18)
+    }
+
+    private func checkClipboardForEntry() {
+        guard environment.clipboardDetectionEnabled, !environment.isDatabaseUnavailable else { return }
+        Task {
+            if let candidate = await ClipboardSmartDetector.shared.detectCandidateIfChanged() {
+                await MainActor.run {
+                    detectedClipboardEntry = candidate
+                }
+            }
+        }
+    }
+
+    private func quickSaveClipboardEntry(_ entry: DetectedClipboardEntry) {
+        guard let ledgerID = activeLedger?.id ?? Optional(environment.activeLedgerID) else { return }
+        let usableAccounts = accounts.filter { !$0.isArchived && $0.type != .receivable }
+        let matchedRule = try? environment.merchantRuleRepository.match(
+            ledgerID: ledgerID,
+            merchant: entry.merchant,
+            itemDescription: "",
+            direction: entry.kind == .income ? .income : .expense
+        )
+        let targetAccount = matchedRule?.defaultAccountID.flatMap { id in usableAccounts.first(where: { $0.id == id }) }
+            ?? environment.lastUsedAccountID.flatMap { id in usableAccounts.first(where: { $0.id == id }) }
+            ?? usableAccounts.first
+        guard let accountID = targetAccount?.id else {
+            clipboardEditText = entry.rawText
+            return
+        }
+
+        do {
+            if entry.kind == .income {
+                _ = try environment.transactionRepository.createIncome(
+                    CreateIncomeInput(
+                        ledgerID: ledgerID,
+                        accountID: accountID,
+                        categoryID: matchedRule?.categoryID,
+                        amountMinor: entry.amountMinor,
+                        occurredAtMs: entry.occurredAtMs,
+                        merchant: entry.merchant,
+                        note: "剪贴板快捷入账",
+                        actorID: environment.localUserID
+                    )
+                )
+            } else {
+                let created = try environment.transactionRepository.createExpense(
+                    CreateExpenseInput(
+                        ledgerID: ledgerID,
+                        accountID: accountID,
+                        categoryID: matchedRule?.categoryID,
+                        amountMinor: entry.amountMinor,
+                        occurredAtMs: entry.occurredAtMs,
+                        merchant: entry.merchant,
+                        note: "剪贴板快捷入账",
+                        spendIntent: matchedRule?.defaultSpendIntent,
+                        actorID: environment.localUserID
+                    )
+                )
+                _ = try? environment.spendReflectionRepository.enqueueIfEligible(
+                    transactionID: created.id,
+                    thresholdMinor: environment.reflectionThresholdMinor
+                )
+            }
+            ClipboardSmartDetector.shared.markDismissed(entry)
+            detectedClipboardEntry = nil
+            environment.notifyMutation()
+            loadData()
+        } catch {
+            errorMessage = friendlyAppError(error)
+        }
+    }
+
+    private func openSpotlightTransactionIfNeeded(_ targetID: UUID?) {
+        guard let targetID, !environment.isDatabaseUnavailable else { return }
+        environment.pendingSpotlightTransactionID = nil
+        if let local = transactions.first(where: { $0.id == targetID }) {
+            inspectedDetail = local
+            return
+        }
+        if let fetched = (try? environment.transactionRepository.fetchLedgerTransactions(
+            ledgerID: environment.activeLedgerID,
+            fromMs: nil,
+            toMs: nil
+        ))?.first(where: { $0.id == targetID }) {
+            inspectedDetail = fetched
+        }
     }
 
     private func postDueBillNow(_ bill: UpcomingRecurringBill) {

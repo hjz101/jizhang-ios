@@ -43,9 +43,20 @@ struct JiZhangApp: App {
                     await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
                     await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)
                     await WorkNotificationScheduler.shared.rescheduleBillReminders(environment: environment)
+                    SpotlightIndexManager.reindexRecentTransactions(environment: environment)
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
+                        if !environment.isDatabaseUnavailable {
+                            if let batch = try? environment.recurringRuleRepository.autoPostDueRules(
+                                ledgerID: environment.activeLedgerID,
+                                actorID: environment.localUserID
+                            ), batch.postedCount > 0 {
+                                let titles = batch.postedTitles.prefix(2).joined(separator: "、")
+                                environment.latestAutoPostSummary = "已自动入账 \(batch.postedCount) 笔周期账单（\(titles)）"
+                                environment.notifyMutation()
+                            }
+                        }
                         Task {
                             await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
                             await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)

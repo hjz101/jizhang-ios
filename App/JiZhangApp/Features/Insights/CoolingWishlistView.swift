@@ -13,6 +13,8 @@ struct CoolingWishlistView: View {
     @State private var lifeRate: LifeHoursReferenceRate?
     @State private var showAddSheet = false
     @State private var buyingItem: CoolingWishlistItem?
+    @State private var transferToGoalItem: CoolingWishlistItem?
+    @State private var activeSavingGoals: [SavingGoal] = []
     @State private var hapticTrigger: Int = 0
     @State private var statusBanner: String?
     @State private var errorMessage: String?
@@ -99,6 +101,29 @@ struct CoolingWishlistView: View {
                 hapticTrigger &+= 1
                 statusBanner = "已转为真实支出：\(item.title)"
                 loadData()
+            }
+        }
+        .confirmationDialog(
+            "把省下的钱转入哪个攒钱罐？",
+            isPresented: Binding(
+                get: { transferToGoalItem != nil },
+                set: { if !$0 { transferToGoalItem = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let item = transferToGoalItem {
+                ForEach(activeSavingGoals) { goal in
+                    Button("转入「\(goal.title)」(+\(Money.format(item.amountMinor, currencyCode: item.currencyCode)))") {
+                        transferAvoidedToGoal(item: item, goal: goal)
+                    }
+                }
+            }
+            Button("暂不转入", role: .cancel) {
+                transferToGoalItem = nil
+            }
+        } message: {
+            if let item = transferToGoalItem {
+                Text("已成功拔草「\(item.title)」，省下 \(Money.format(item.amountMinor, currencyCode: item.currencyCode))。可立即记入你的攒钱罐作为正反馈。")
             }
         }
         .sensoryFeedback(.success, trigger: hapticTrigger)
@@ -336,6 +361,13 @@ struct CoolingWishlistView: View {
                 }
                 .padding(.vertical, 2)
                 .contextMenu {
+                    if avoided && !activeSavingGoals.isEmpty {
+                        Button {
+                            transferToGoalItem = item
+                        } label: {
+                            Label("转入攒钱罐", systemImage: "banknote.fill")
+                        }
+                    }
                     Button(role: .destructive) {
                         deleteItem(item)
                     } label: {
@@ -353,6 +385,27 @@ struct CoolingWishlistView: View {
             hapticTrigger &+= 1
             statusBanner = "漂亮！成功拔草「\(item.title)」，省下 \(Money.format(item.amountMinor, currencyCode: item.currencyCode))"
             errorMessage = nil
+            environment.notifyMutation()
+            loadData()
+            if !activeSavingGoals.isEmpty {
+                transferToGoalItem = item
+            }
+        } catch {
+            errorMessage = friendlyAppError(error)
+        }
+    }
+
+    private func transferAvoidedToGoal(item: CoolingWishlistItem, goal: SavingGoal) {
+        do {
+            _ = try environment.savingGoalRepository.recordContribution(
+                goalID: goal.id,
+                amountMinor: item.amountMinor,
+                sourceWishlistItemID: item.id,
+                note: "拔草「\(item.title)」转入"
+            )
+            hapticTrigger &+= 1
+            statusBanner = "已将拔草省下的 \(Money.format(item.amountMinor, currencyCode: item.currencyCode)) 转入攒钱罐「\(goal.title)」！"
+            transferToGoalItem = nil
             environment.notifyMutation()
             loadData()
         } catch {
@@ -388,6 +441,7 @@ struct CoolingWishlistView: View {
                 direction: .expense,
                 includeDeleted: false
             )
+            activeSavingGoals = (try? environment.savingGoalRepository.listGoals(ledgerID: ledgerID, includeArchived: false)) ?? []
 
             let now = Date()
             let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now)

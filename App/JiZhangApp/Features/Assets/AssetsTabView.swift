@@ -501,8 +501,8 @@ struct AssetsTabView: View {
 
     private func pendingReceivablesCard(_ amountMinor: Int64) -> some View {
         let tint: Color = amountMinor > 0 ? .orange : .secondary
-        return Button {
-            showReimbursements = true
+        return NavigationLink {
+            ReceivablesLedgerView()
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "arrow.trianglehead.2.clockwise.rotate.90")
@@ -512,13 +512,13 @@ struct AssetsTabView: View {
                     .background(Circle().fill(tint.opacity(0.16)))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("待报销 / 应收")
+                    Text("应收 / 报销 / AA 台账")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                     Text(
                         pendingReimbursementCount > 0
-                            ? "\(pendingReimbursementCount) 笔待核销 · 轻点批量结算或转个人支出"
-                            : "暂无待报销垫付"
+                            ? "\(pendingReimbursementCount) 笔待核销 · 查看明细、登记回款或转个人支出"
+                            : "暂无待报销垫付 · 查看历史台账"
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)

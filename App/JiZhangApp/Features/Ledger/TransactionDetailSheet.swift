@@ -1,5 +1,7 @@
 import LedgerCore
+import PhotosUI
 import SwiftUI
+import UIKit
 
 struct TransactionDetailSheet: View {
     @Environment(AppEnvironment.self) private var environment
@@ -20,6 +22,10 @@ struct TransactionDetailSheet: View {
     @State private var isConfirmingWriteOff = false
     @State private var reflection: SpendReflection?
     @State private var reflectionHapticTrigger: Int = 0
+    @State private var attachments: [TransactionAttachment] = []
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var showCameraPicker = false
+    @State private var previewImage: UIImage?
     @State private var errorMessage: String?
 
     private var tx: LedgerCore.Transaction { detail.transaction }
@@ -38,6 +44,8 @@ struct TransactionDetailSheet: View {
                         }
 
                         infoCard
+
+                        attachmentsCard
 
                         if !detail.splits.isEmpty {
                             splitsCard
@@ -95,6 +103,46 @@ struct TransactionDetailSheet: View {
             }
             .onAppear {
                 loadReflection()
+                loadAttachments()
+            }
+            .sheet(isPresented: $showCameraPicker) {
+                CameraImagePicker { image in
+                    saveAttachmentImage(image)
+                }
+                .ignoresSafeArea()
+            }
+            .sheet(
+                isPresented: Binding(
+                    get: { previewImage != nil },
+                    set: { if !$0 { previewImage = nil } }
+                )
+            ) {
+                if let previewImage {
+                    NavigationStack {
+                        ZStack {
+                            Color.black.ignoresSafeArea()
+                            Image(uiImage: previewImage)
+                                .resizable()
+                                .scaledToFit()
+                        }
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { self.previewImage = nil }
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                    }
+                }
+            }
+            .onChange(of: selectedPhotoItem) { _, newItem in
+                guard let newItem else { return }
+                Task {
+                    if let data = try? await newItem.loadTransferable(type: Data.self),
+                       let image = UIImage(data: data) {
+                        saveAttachmentImage(image)
+                    }
+                    selectedPhotoItem = nil
+                }
             }
             .sensoryFeedback(.impact(flexibility: .soft), trigger: reflectionHapticTrigger)
         }
@@ -462,6 +510,124 @@ struct TransactionDetailSheet: View {
                 }
             }
             .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private var attachmentsCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let canAddMore = attachments.count < AttachmentRepository.maxAttachmentsPerTransaction
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("小票 / 凭证附件（\(attachments.count)/\(AttachmentRepository.maxAttachmentsPerTransaction)）", systemImage: "photo.stack")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if canAddMore {
+                    HStack(spacing: 8) {
+                        if CameraImagePicker.isCameraAvailable {
+                            Button {
+                                showCameraPicker = true
+                            } label: {
+                                Label("拍照", systemImage: "camera")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                            Label("相册", systemImage: "plus.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if let origMinor = tx.originalAmountMinor, let origCode = tx.originalCurrencyCode {
+                HStack {
+                    Text("原币金额")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(origCode) \(Money.format(origMinor, currencyCode: origCode))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.indigo)
+                }
+                Divider().opacity(0.45)
+            }
+
+            if attachments.isEmpty {
+                Text("可附加最多 3 张购物小票或发票照片，仅存在本机并随备份包导出。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(attachments) { att in
+                            if let image = AttachmentStorage.loadImage(fileName: att.fileName, in: environment.attachmentsDirectoryURL) {
+                                ZStack(alignment: .topTrailing) {
+                                    Button {
+                                        previewImage = image
+                                    } label: {
+                                        Image(uiImage: image)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 84, height: 84)
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        deleteAttachment(att)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.white, .black.opacity(0.65))
+                                    }
+                                    .offset(x: 4, y: -4)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .cardContainerStyle(padding: 14, cornerRadius: 22)
+    }
+
+    private func loadAttachments() {
+        attachments = (try? environment.attachmentRepository.listAttachments(transactionID: tx.id)) ?? []
+    }
+
+    private func saveAttachmentImage(_ image: UIImage) {
+        do {
+            let saved = try AttachmentStorage.saveCompressedJPEG(
+                image: image,
+                in: environment.attachmentsDirectoryURL
+            )
+            _ = try environment.attachmentRepository.addAttachment(
+                ledgerID: tx.ledgerID,
+                transactionID: tx.id,
+                fileName: saved.fileName,
+                byteSize: saved.byteSize
+            )
+            environment.notifyMutation()
+            loadAttachments()
+        } catch {
+            errorMessage = friendlyAppError(error)
+        }
+    }
+
+    private func deleteAttachment(_ attachment: TransactionAttachment) {
+        do {
+            let removed = try environment.attachmentRepository.deleteAttachment(id: attachment.id)
+            AttachmentStorage.deleteFile(fileName: removed.fileName, in: environment.attachmentsDirectoryURL)
+            environment.notifyMutation()
+            loadAttachments()
+        } catch {
+            errorMessage = friendlyAppError(error)
         }
     }
 

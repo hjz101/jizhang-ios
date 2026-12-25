@@ -6,7 +6,11 @@ struct NaturalLanguageEntrySheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
+    let autoStartVoice: Bool
+    let initialText: String?
     let onSaved: (() -> Void)?
+
+    @State private var voiceController = VoiceDictationController()
 
     private struct EditableDraft: Identifiable {
         let id: UUID
@@ -42,7 +46,13 @@ struct NaturalLanguageEntrySheet: View {
     @State private var parseGeneration: UUID = UUID()
     @State private var errorMessage: String?
 
-    init(onSaved: (() -> Void)? = nil) {
+    init(
+        autoStartVoice: Bool = false,
+        initialText: String? = nil,
+        onSaved: (() -> Void)? = nil
+    ) {
+        self.autoStartVoice = autoStartVoice
+        self.initialText = initialText
         self.onSaved = onSaved
     }
 
@@ -143,6 +153,17 @@ struct NaturalLanguageEntrySheet: View {
             .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)") {
                 loadContext()
             }
+            .onAppear {
+                if let initialText, !initialText.isEmpty, inputText.isEmpty {
+                    inputText = initialText
+                    triggerParse()
+                } else if autoStartVoice && !voiceController.isRecording {
+                    toggleVoiceRecording()
+                }
+            }
+            .onDisappear {
+                voiceController.stopListening()
+            }
         }
     }
 
@@ -164,14 +185,56 @@ struct NaturalLanguageEntrySheet: View {
                     .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.04))
             )
 
+            if let voiceError = voiceController.errorMessage {
+                Label(voiceError, systemImage: "mic.slash.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
             HStack(spacing: 8) {
-                Text(parsingModeHint)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                Button {
+                    toggleVoiceRecording()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: voiceController.isRecording ? "stop.circle.fill" : "mic.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .symbolEffect(.pulse, isActive: voiceController.isRecording)
+                        Text(voiceController.isRecording ? "说完点停" : "语音输入")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(voiceController.isRecording ? .white : accent)
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+                    .background(
+                        Capsule().fill(voiceController.isRecording ? Color.red : accent.opacity(0.14))
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(isSaving)
+
+                if voiceController.isRecording {
+                    HStack(spacing: 3) {
+                        ForEach(0..<4, id: \.self) { idx in
+                            let h = max(6, min(22, 6 + voiceController.normalizedLevel * Double((idx + 2) * 5)))
+                            Capsule()
+                                .fill(Color.red.opacity(0.85))
+                                .frame(width: 3, height: h)
+                                .animation(.easeOut(duration: 0.1), value: voiceController.normalizedLevel)
+                        }
+                    }
+                } else {
+                    Text(parsingModeHint)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
 
                 Spacer()
 
                 Button {
+                    if voiceController.isRecording {
+                        voiceController.stopListening()
+                    }
                     triggerParse()
                 } label: {
                     HStack(spacing: 6) {
@@ -583,13 +646,32 @@ struct NaturalLanguageEntrySheet: View {
                     merchant: item.merchant,
                     note: item.note ?? "",
                     categoryID: item.matchedCategoryID,
-                    accountID: defaultAccountID,
+                    accountID: item.matchedAccountID ?? defaultAccountID,
                     counterpartyAccountID: supportedKind == .transfer ? secondAccountID : nil,
                     refundParentID: nil,
-                    occurredAt: Date(timeIntervalSince1970: TimeInterval(item.occurredAtMs) / 1000)
+                    occurredAt: Date(timeIntervalSince1970: TimeInterval(item.occurredAtMs) / 1000),
+                    spendIntent: item.matchedSpendIntent
                 )
             }
             hasParsedOnce = true
+        }
+    }
+
+    private func toggleVoiceRecording() {
+        if voiceController.isRecording {
+            voiceController.stopListening()
+            if !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                triggerParse()
+            }
+        } else {
+            let prefix = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+            voiceController.startListening { text in
+                if prefix.isEmpty {
+                    inputText = text
+                } else {
+                    inputText = "\(prefix)，\(text)"
+                }
+            }
         }
     }
 

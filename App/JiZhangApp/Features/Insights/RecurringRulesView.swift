@@ -11,6 +11,7 @@ struct RecurringRulesView: View {
     @State private var upcomingBills: [UpcomingRecurringBill] = []
     @State private var subscriptionCandidates: [DetectedSubscriptionCandidate] = []
     @State private var allRules: [RecurringRule] = []
+    @State private var radarSummary: SubscriptionRadarSummary?
 
     @State private var busyRuleIDs: Set<UUID> = []
     @State private var editorContext: RecurringRuleEditorContext?
@@ -71,6 +72,10 @@ struct RecurringRulesView: View {
                             .foregroundStyle(.red)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
+                    }
+
+                    if let radarSummary, radarSummary.activeExpenseRuleCount > 0 {
+                        subscriptionRadarHeroCard(radarSummary)
                     }
 
                     upcomingSection
@@ -160,6 +165,63 @@ struct RecurringRulesView: View {
         .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)") {
             loadData()
         }
+    }
+
+    // MARK: - Section 0: Subscription Annualized Radar
+
+    private func subscriptionRadarHeroCard(_ radar: SubscriptionRadarSummary) -> some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("固定订阅年化雷达", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(accent)
+                Spacer()
+                Text("共 \(radar.activeExpenseRuleCount) 项生效")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("年化固定支出")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(environment.maskedMoney(radar.annualizedMinor, currencyCode: currencyCode))
+                        .font(.title2.weight(.bold).monospacedDigit())
+                }
+
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("折合每月")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(environment.maskedMoney(radar.monthlyEquivalentMinor, currencyCode: currencyCode))
+                        .font(.headline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 8) {
+                if let workDays = radar.annualizedWorkDays {
+                    Label("相当于每年白干 \(String(describing: workDays)) 天", systemImage: "hourglass")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                }
+                Spacer()
+                if radar.renewingWithin7DaysCount > 0 {
+                    Text("7 天内将扣费 \(radar.renewingWithin7DaysCount) 项")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.red.opacity(0.14)))
+                }
+            }
+        }
+        .liquidGlassTintedCard(tint: accent, padding: 16, cornerRadius: 22)
     }
 
     // MARK: - Section 1: Upcoming / Overdue
@@ -642,6 +704,20 @@ struct RecurringRulesView: View {
                 ledgerID: ledgerID,
                 includeInactive: true,
                 includeDeleted: false
+            )
+            let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now)
+            let lifeRate = (try? environment.lifeHoursService.computeDashboard(
+                ledgerID: ledgerID,
+                year: comps.year ?? 2026,
+                month: comps.month ?? 1,
+                referenceDate: now,
+                savingsTargetMinor: environment.monthlySavingsTargetMinor
+            ))?.lifeRate
+            radarSummary = try environment.recurringRuleRepository.subscriptionRadarSummary(
+                ledgerID: ledgerID,
+                hourlyRateMinor: lifeRate?.hourlyRateMinor,
+                standardDayMinutes: lifeRate?.dailyStandardMinutes ?? 480,
+                referenceDate: now
             )
             errorMessage = nil
         } catch {

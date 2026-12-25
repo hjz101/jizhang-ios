@@ -250,6 +250,42 @@ struct SettingsTabView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                Divider().padding(.leading, 60).opacity(0.55)
+
+                NavigationLink {
+                    ExchangeRatesSettingsView()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "globe")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.indigo)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.indigo.opacity(0.14))
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("多币种离线汇率表")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("配置美元/港币/日元等离线折算汇率")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
             .cardContainerStyle(padding: 0, cornerRadius: 22)
         }
@@ -538,6 +574,19 @@ struct SettingsTabView: View {
                         Label("金额隐私打码（¥****）", systemImage: "eye.slash.fill")
                             .font(.subheadline)
                         Text("也可在明细/资产页右上角眼睛图标随时切换")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(accent)
+
+                Divider().opacity(0.55)
+
+                Toggle(isOn: env.clipboardDetectionEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("剪贴板账单智能感知", systemImage: "doc.on.clipboard.fill")
+                            .font(.subheadline)
+                        Text("复制银行短信或消费文本切回 App 时，顶部轻弹一键入账横幅")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }

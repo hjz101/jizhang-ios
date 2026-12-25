@@ -136,6 +136,9 @@ struct TransactionRowView: View {
             }
             return "\(accountName) → \(counterpartyName)"
         }
+        if let origMinor = tx.originalAmountMinor, let origCode = tx.originalCurrencyCode {
+            return "\(accountName) · 原币 \(Money.format(origMinor, currencyCode: origCode))"
+        }
         return accountName
     }
 

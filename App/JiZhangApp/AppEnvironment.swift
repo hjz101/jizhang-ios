@@ -33,6 +33,7 @@ final class AppEnvironment {
         nonisolated static let isBiometricLockEnabled = "jizhang.app.isBiometricLockEnabled"
         nonisolated static let billReminderEnabled = "jizhang.app.billReminderEnabled"
         nonisolated static let billReminderDaysBefore = "jizhang.app.billReminderDaysBefore"
+        nonisolated static let clipboardDetectionEnabled = "jizhang.app.clipboardDetectionEnabled"
     }
 
     private let userDefaults: UserDefaults
@@ -41,6 +42,7 @@ final class AppEnvironment {
 
     let databaseURL: URL
     let backupsDirectoryURL: URL
+    let attachmentsDirectoryURL: URL
     let externalBackupCoordinator: ExternalBackupCoordinator
     let secretStore: any SecretStore
 
@@ -177,10 +179,17 @@ final class AppEnvironment {
             userDefaults.set(clamped, forKey: Keys.billReminderDaysBefore)
         }
     }
+    var clipboardDetectionEnabled: Bool {
+        didSet {
+            userDefaults.set(clipboardDetectionEnabled, forKey: Keys.clipboardDetectionEnabled)
+        }
+    }
     var latestCompanionCommentary: CompanionCommentary?
+    var latestAutoPostSummary: String?
     private(set) var pendingStagedImportURL: URL?
     var pendingOpenWorkLogDate: String?
     var pendingOpenReflections: Bool = false
+    var pendingSpotlightTransactionID: UUID?
     private(set) var lastMutationAtMs: Int64 {
         didSet {
             userDefaults.set(lastMutationAtMs, forKey: Keys.lastMutationAtMs)
@@ -207,6 +216,9 @@ final class AppEnvironment {
     private(set) var lifeHoursService: LifeHoursAndSafeSpendService
     private(set) var spendReflectionRepository: SpendReflectionRepository
     private(set) var coolingWishlistRepository: CoolingWishlistRepository
+    private(set) var savingGoalRepository: SavingGoalRepository
+    private(set) var attachmentRepository: AttachmentRepository
+    private(set) var exchangeRateRepository: ExchangeRateRepository
     private(set) var companionEngine: CompanionCommentaryEngine
     private(set) var smartEntryCoordinator: SmartEntryCoordinator
 
@@ -240,6 +252,9 @@ final class AppEnvironment {
         let paths = try Self.sharedDatabasePaths()
         self.databaseURL = paths.databaseURL
         self.backupsDirectoryURL = paths.backupsDirectoryURL
+        self.attachmentsDirectoryURL = paths.databaseURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("Attachments", isDirectory: true)
 
         let storedUserID = userDefaults.string(forKey: Keys.localUserID).flatMap(UUID.init(uuidString:))
         let resolvedUserID = storedUserID ?? UUID()
@@ -294,9 +309,14 @@ final class AppEnvironment {
         self.billReminderDaysBefore = Self.readClampedInt(
             from: userDefaults,
             key: Keys.billReminderDaysBefore,
-            defaultValue: 2,
+            defaultValue: 3,
             range: 1...7
         )
+        if userDefaults.object(forKey: Keys.clipboardDetectionEnabled) == nil {
+            self.clipboardDetectionEnabled = true
+        } else {
+            self.clipboardDetectionEnabled = userDefaults.bool(forKey: Keys.clipboardDetectionEnabled)
+        }
         StagedBillImportStore.pruneExpired(olderThanHours: 24, userDefaults: userDefaults)
         self.pendingStagedImportURL = StagedBillImportStore.loadPendingURL(userDefaults: userDefaults)
         self.lastMutationAtMs = storedMutationAtMs
@@ -346,6 +366,9 @@ final class AppEnvironment {
         self.lifeHoursService = LifeHoursAndSafeSpendService(database: db)
         self.spendReflectionRepository = SpendReflectionRepository(database: db)
         self.coolingWishlistRepository = CoolingWishlistRepository(database: db)
+        self.savingGoalRepository = SavingGoalRepository(database: db)
+        self.attachmentRepository = AttachmentRepository(database: db)
+        self.exchangeRateRepository = ExchangeRateRepository(database: db)
         self.companionEngine = CompanionCommentaryEngine()
         self.smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: db,
@@ -520,6 +543,9 @@ final class AppEnvironment {
         lifeHoursService = LifeHoursAndSafeSpendService(database: newDB)
         spendReflectionRepository = SpendReflectionRepository(database: newDB)
         coolingWishlistRepository = CoolingWishlistRepository(database: newDB)
+        savingGoalRepository = SavingGoalRepository(database: newDB)
+        attachmentRepository = AttachmentRepository(database: newDB)
+        exchangeRateRepository = ExchangeRateRepository(database: newDB)
         companionEngine = CompanionCommentaryEngine()
         smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: newDB,

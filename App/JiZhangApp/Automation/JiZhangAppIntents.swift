@@ -172,8 +172,70 @@ struct ImportBillFileIntent: AppIntent {
     }
 }
 
+struct NaturalLanguageLogIntent: AppIntent {
+    static let title: LocalizedStringResource = "一句话语音记账"
+    static let description = IntentDescription("说一句话或传入自然语言文本（支持一句多笔，如「午饭32，咖啡25」），自动解析入账或加入待确认收件箱。")
+    static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "消费描述", requestValueDialog: IntentDialog("请说要记的账单，例如：午饭拉面32元"))
+    var utterance: String
+
+    @Parameter(title: "高置信度自动入账", default: true)
+    var autoSaveHighConfidence: Bool
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .result(dialog: IntentDialog("未收到消费描述，请重新说出金额和事项。"))
+        }
+
+        let drafts = RuleBasedNaturalLanguageParser.parse(trimmed, referenceDate: Date())
+        guard !drafts.isEmpty else {
+            return .result(dialog: IntentDialog("未能从「\(trimmed)」中识别出金额，请换种说法再试。"))
+        }
+
+        var summaries: [String] = []
+        for item in drafts {
+            let automationDraft = ParsedAutomationDraft(
+                source: .naturalLanguage,
+                kind: item.kind,
+                amountMinor: item.amountMinor,
+                occurredAtMs: item.occurredAtMs,
+                merchant: item.merchant,
+                accountHint: nil,
+                cardLast4: nil,
+                note: item.note,
+                confidence: item.confidence,
+                rawText: trimmed
+            )
+            let result = try AutomationIntentExecutor.process(
+                draft: automationDraft,
+                shouldSaveDirectly: { matchedAccountID in
+                    autoSaveHighConfidence
+                        && item.confidence >= 80
+                        && matchedAccountID != nil
+                        && (item.kind == .expense || item.kind == .income)
+                },
+                fallbackToLastUsedAccount: true
+            )
+            summaries.append(result)
+        }
+        return .result(dialog: IntentDialog(stringLiteral: summaries.joined(separator: "；")))
+    }
+}
+
 struct JiZhangAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: NaturalLanguageLogIntent(),
+            phrases: [
+                "用\(.applicationName)说一句记账",
+                "用\(.applicationName)语音记一笔",
+                "让\(.applicationName)记一笔"
+            ],
+            shortTitle: "语音一句记账",
+            systemImageName: "mic.fill"
+        )
         AppShortcut(
             intent: QuickAddTransactionIntent(),
             phrases: [
@@ -213,7 +275,8 @@ struct JiZhangAppShortcuts: AppShortcutsProvider {
 private enum AutomationIntentExecutor {
     static func process(
         draft: ParsedAutomationDraft,
-        shouldSaveDirectly: (UUID?) -> Bool
+        shouldSaveDirectly: (UUID?) -> Bool,
+        fallbackToLastUsedAccount: Bool = false
     ) throws -> String {
         let database: DatabaseManager
         let ownsDatabase: Bool
@@ -275,12 +338,16 @@ private enum AutomationIntentExecutor {
             direction: expectedDirection
         )
 
-        let matchedAccount = matchAccount(
+        var matchedAccount = matchAccount(
             cardLast4: draft.cardLast4,
             accountHint: draft.accountHint,
             ruleDefaultAccountID: ruleMatch?.defaultAccountID,
             in: accounts
         )
+        if matchedAccount == nil && fallbackToLastUsedAccount {
+            let lastID = defaults.string(forKey: AppEnvironment.Keys.lastUsedAccountID).flatMap(UUID.init(uuidString:))
+            matchedAccount = accounts.first(where: { $0.id == lastID }) ?? accounts.first
+        }
         let matchedCategoryID = try resolveCategoryID(
             ruleMatch: ruleMatch,
             for: draft.kind,
@@ -302,6 +369,7 @@ private enum AutomationIntentExecutor {
                         occurredAtMs: draft.occurredAtMs,
                         merchant: draft.merchant,
                         note: draft.note,
+                        spendIntent: ruleMatch?.defaultSpendIntent,
                         actorID: bootstrap.userID
                     )
                 )

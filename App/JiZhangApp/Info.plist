@@ -24,6 +24,12 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>用于拍摄购物小票、发票或支付凭证并自动识别金额记账。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于语音一句话记账，实时转写消费内容（优先本机离线识别）。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于将您的中文语音转为文字并解析为账单草稿，默认优先端侧离线识别。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

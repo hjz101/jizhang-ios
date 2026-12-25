@@ -1,3 +1,4 @@
+import CoreSpotlight
 import LedgerCore
 import SwiftUI
 
@@ -10,7 +11,10 @@ struct RootTabView: View {
     @State private var workLogLaunchContext: WorkLogLaunchContext?
     @State private var showReflectionsSheet = false
     @State private var showCoolingWishlistSheet = false
+    @State private var showSavingGoalsSheet = false
     @State private var showNaturalLanguageSheet = false
+    @State private var showVoiceEntrySheet = false
+    @State private var showReceiptScannerSheet = false
     @State private var showPendingInboxSheet = false
     @State private var activeStagedImportURL: URL?
     @State private var didAutoLaunchQuickEntry = false
@@ -151,6 +155,16 @@ struct RootTabView: View {
                                 Label("手动记一笔", systemImage: "plus.circle")
                             }
                             Button {
+                                showVoiceEntrySheet = true
+                            } label: {
+                                Label("语音一句记账", systemImage: "mic.fill")
+                            }
+                            Button {
+                                showReceiptScannerSheet = true
+                            } label: {
+                                Label("拍小票 / 识图记账", systemImage: "doc.text.viewfinder")
+                            }
+                            Button {
                                 showNaturalLanguageSheet = true
                             } label: {
                                 Label("自然语言一句记账", systemImage: "text.bubble")
@@ -158,12 +172,17 @@ struct RootTabView: View {
                             Button {
                                 showPendingInboxSheet = true
                             } label: {
-                                Label("待确认收件箱 / 截屏导入", systemImage: "tray.full")
+                                Label("待确认收件箱", systemImage: "tray.full")
                             }
                             Button {
                                 environment.pendingOpenWorkLogDate = WorkHoursFormat.todayWorkDate()
                             } label: {
                                 Label("今日打卡工时", systemImage: "clock.fill")
+                            }
+                            Button {
+                                showSavingGoalsSheet = true
+                            } label: {
+                                Label("攒钱罐", systemImage: "banknote.fill")
                             }
                             Button {
                                 showReflectionsSheet = true
@@ -288,6 +307,29 @@ struct RootTabView: View {
         }
         .sheet(isPresented: $showNaturalLanguageSheet) {
             NaturalLanguageEntrySheet(onSaved: nil)
+        }
+        .sheet(isPresented: $showVoiceEntrySheet) {
+            NaturalLanguageEntrySheet(autoStartVoice: true, onSaved: nil)
+        }
+        .sheet(isPresented: $showReceiptScannerSheet) {
+            ReceiptScannerSheet(onSaved: nil)
+        }
+        .sheet(isPresented: $showSavingGoalsSheet) {
+            NavigationStack {
+                SavingGoalsView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") {
+                                showSavingGoalsSheet = false
+                            }
+                        }
+                    }
+            }
+        }
+        .onContinueUserActivity(CSSearchableItemActionType) { activity in
+            if let txID = SpotlightIndexManager.transactionID(from: activity) {
+                environment.pendingSpotlightTransactionID = txID
+            }
         }
         .sheet(isPresented: $showPendingInboxSheet) {
             NavigationStack {
