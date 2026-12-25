@@ -106,6 +106,8 @@ struct InsightsTabView: View {
 
                         insightsSectionSwitcher
 
+                        aiAnalystEntryBanner
+
                         if let errorMessage {
                             Text(errorMessage)
                                 .font(.footnote)
@@ -220,6 +222,39 @@ struct InsightsTabView: View {
                 loadData()
             }
         }
+    }
+
+    private var aiAnalystEntryBanner: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return NavigationLink {
+            FinanceAnalystView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "waveform.path.ecg.text.page.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.purple)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Color.purple.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AI 财务问数 (SQL) & 未来现金流推演")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("自然语言只读查库画图 · 1~5 年储蓄与大额消费推演沙盒")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent)
+            }
+            .liquidGlassTintedCard(tint: .purple, padding: 13, cornerRadius: 20)
+        }
+        .buttonStyle(.plain)
     }
 
     private var insightsSectionSwitcher: some View {

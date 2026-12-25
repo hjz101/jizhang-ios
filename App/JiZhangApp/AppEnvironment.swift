@@ -239,6 +239,8 @@ final class AppEnvironment {
     private(set) var installmentPlanRepository: InstallmentPlanRepository
     private(set) var wealthRepository: WealthRepository
     private(set) var coupleSplitRepository: CoupleSplitRepository
+    private(set) var safeSQLAnalyticsEngine: SafeSQLAnalyticsEngine
+    private(set) var cashflowSimulatorService: CashflowSimulatorService
     private(set) var companionEngine: CompanionCommentaryEngine
     private(set) var smartEntryCoordinator: SmartEntryCoordinator
 
@@ -409,6 +411,8 @@ final class AppEnvironment {
         self.installmentPlanRepository = InstallmentPlanRepository(database: db)
         self.wealthRepository = WealthRepository(database: db)
         self.coupleSplitRepository = CoupleSplitRepository(database: db)
+        self.safeSQLAnalyticsEngine = SafeSQLAnalyticsEngine(database: db)
+        self.cashflowSimulatorService = CashflowSimulatorService(database: db)
         self.companionEngine = CompanionCommentaryEngine()
         self.smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: db,
@@ -614,6 +618,8 @@ final class AppEnvironment {
         installmentPlanRepository = InstallmentPlanRepository(database: newDB)
         wealthRepository = WealthRepository(database: newDB)
         coupleSplitRepository = CoupleSplitRepository(database: newDB)
+        safeSQLAnalyticsEngine = SafeSQLAnalyticsEngine(database: newDB)
+        cashflowSimulatorService = CashflowSimulatorService(database: newDB)
         companionEngine = CompanionCommentaryEngine()
         smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: newDB,
