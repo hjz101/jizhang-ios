@@ -94,6 +94,8 @@ struct WorkspaceStudioView: View {
             Divider().opacity(0.4)
             Toggle("人情随礼账簿 & 财务健康体检压力测试入口", isOn: env.workspaceConfig.showGiftAndHealthHub)
             Divider().opacity(0.4)
+            Toggle("家庭保单 / 会员回本 / 底价囤货 / 情绪年度故事", isOn: env.workspaceConfig.showLifeAdminHub)
+            Divider().opacity(0.4)
             Toggle("月度预算节奏卡片", isOn: env.workspaceConfig.showBudgetPace)
             Divider().opacity(0.4)
             Toggle("年度收支趋势图表", isOn: env.workspaceConfig.showTrendChart)

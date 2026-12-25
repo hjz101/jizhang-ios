@@ -118,6 +118,10 @@ struct InsightsTabView: View {
                             giftAndHealthHubRow
                         }
 
+                        if environment.workspaceConfig.showLifeAdminHub {
+                            lifeAdminHubRow
+                        }
+
                         if let errorMessage {
                             Text(errorMessage)
                                 .font(.footnote)
@@ -367,6 +371,78 @@ struct InsightsTabView: View {
                     Spacer(minLength: 0)
                 }
                 .liquidGlassTintedCard(tint: .green, padding: 12, cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var lifeAdminHubRow: some View {
+        HStack(spacing: 8) {
+            NavigationLink {
+                InsuranceVaultView()
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "cross.case.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.teal)
+                    Text("保单库")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .liquidGlassTintedCard(tint: .teal, padding: 10, cornerRadius: 16)
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                LifeAdminVaultView()
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "crown.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.orange)
+                    Text("会员合约")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .liquidGlassTintedCard(tint: .orange, padding: 10, cornerRadius: 16)
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                PriceBookPantryView()
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "tag.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.indigo)
+                    Text("底价囤货")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .liquidGlassTintedCard(tint: .indigo, padding: 10, cornerRadius: 16)
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                MoodWrappedView()
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "book.pages.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.pink)
+                    Text("情绪故事")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .liquidGlassTintedCard(tint: .pink, padding: 10, cornerRadius: 16)
             }
             .buttonStyle(.plain)
         }

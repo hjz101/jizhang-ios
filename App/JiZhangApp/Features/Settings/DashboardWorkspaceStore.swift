@@ -37,6 +37,7 @@ struct DashboardWorkspaceConfig: Codable, Equatable {
     var showAIAnalystBanner: Bool = true
     var showLifestyleHub: Bool = true
     var showGiftAndHealthHub: Bool = true
+    var showLifeAdminHub: Bool = true
     var showBudgetPace: Bool = true
     var showTrendChart: Bool = true
 
@@ -53,6 +54,7 @@ struct DashboardWorkspaceConfig: Codable, Equatable {
                 showAIAnalystBanner: false,
                 showLifestyleHub: false,
                 showGiftAndHealthHub: false,
+                showLifeAdminHub: false,
                 showBudgetPace: true,
                 showTrendChart: true
             )
@@ -67,6 +69,7 @@ struct DashboardWorkspaceConfig: Codable, Equatable {
                 showAIAnalystBanner: true,
                 showLifestyleHub: false,
                 showGiftAndHealthHub: true,
+                showLifeAdminHub: false,
                 showBudgetPace: true,
                 showTrendChart: true
             )

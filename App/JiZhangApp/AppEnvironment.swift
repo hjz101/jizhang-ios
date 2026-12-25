@@ -254,6 +254,7 @@ final class AppEnvironment {
     private(set) var voiceConciergeEngine: VoiceConciergeEngine
     private(set) var giftLedgerRepository: GiftLedgerRepository
     private(set) var financialHealthEngine: FinancialHealthEngine
+    private(set) var lifeAdminRepository: LifeAdminRepository
     private(set) var safeSQLAnalyticsEngine: SafeSQLAnalyticsEngine
     private(set) var cashflowSimulatorService: CashflowSimulatorService
     private(set) var companionEngine: CompanionCommentaryEngine
@@ -439,6 +440,7 @@ final class AppEnvironment {
         self.voiceConciergeEngine = VoiceConciergeEngine(database: db)
         self.giftLedgerRepository = GiftLedgerRepository(database: db)
         self.financialHealthEngine = FinancialHealthEngine(database: db)
+        self.lifeAdminRepository = LifeAdminRepository(database: db)
         self.safeSQLAnalyticsEngine = SafeSQLAnalyticsEngine(database: db)
         self.cashflowSimulatorService = CashflowSimulatorService(database: db)
         self.companionEngine = CompanionCommentaryEngine()
@@ -653,6 +655,7 @@ final class AppEnvironment {
         voiceConciergeEngine = VoiceConciergeEngine(database: newDB)
         giftLedgerRepository = GiftLedgerRepository(database: newDB)
         financialHealthEngine = FinancialHealthEngine(database: newDB)
+        lifeAdminRepository = LifeAdminRepository(database: newDB)
         safeSQLAnalyticsEngine = SafeSQLAnalyticsEngine(database: newDB)
         cashflowSimulatorService = CashflowSimulatorService(database: newDB)
         companionEngine = CompanionCommentaryEngine()

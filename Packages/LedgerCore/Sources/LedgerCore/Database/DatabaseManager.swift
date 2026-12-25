@@ -1297,6 +1297,100 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        // Phase 13 (v5.0): Insurance vault, membership/contract/document radar, price book pantry, and mood-spend diary.
+        migrator.registerMigration("v14_life_admin_suite") { db in
+            try db.execute(sql: """
+                CREATE TABLE insurance_policies (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    policy_name TEXT NOT NULL,
+                    insurer TEXT NOT NULL,
+                    insured_person TEXT NOT NULL DEFAULT '本人',
+                    coverage_type TEXT NOT NULL CHECK (coverage_type IN ('medical', 'critical_illness', 'accident', 'life', 'auto', 'property', 'pet')),
+                    annual_premium_minor INTEGER NOT NULL DEFAULT 0 CHECK (annual_premium_minor >= 0),
+                    coverage_amount_minor INTEGER NOT NULL DEFAULT 0 CHECK (coverage_amount_minor >= 0),
+                    deductible_minor INTEGER NOT NULL DEFAULT 0 CHECK (deductible_minor >= 0),
+                    policy_number TEXT NULL,
+                    claim_phone TEXT NULL,
+                    renewal_date_ms INTEGER NOT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_insurance_policies_ledger_active
+                    ON insurance_policies(ledger_id, is_active, renewal_date_ms ASC);
+
+                CREATE TABLE life_admin_records (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    title TEXT NOT NULL,
+                    record_kind TEXT NOT NULL CHECK (record_kind IN ('membership', 'contract', 'document')),
+                    annual_fee_minor INTEGER NOT NULL DEFAULT 0 CHECK (annual_fee_minor >= 0),
+                    recovered_value_minor INTEGER NOT NULL DEFAULT 0 CHECK (recovered_value_minor >= 0),
+                    usage_count INTEGER NOT NULL DEFAULT 0 CHECK (usage_count >= 0),
+                    expiry_date_ms INTEGER NOT NULL,
+                    auto_renew INTEGER NOT NULL DEFAULT 0 CHECK (auto_renew IN (0, 1)),
+                    remind_days_before INTEGER NOT NULL DEFAULT 14 CHECK (remind_days_before >= 0),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_life_admin_records_ledger_expiry
+                    ON life_admin_records(ledger_id, expiry_date_ms ASC);
+
+                CREATE TABLE price_book_items (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT '日用',
+                    standard_unit TEXT NOT NULL DEFAULT 'kg',
+                    stock_remaining_count INTEGER NOT NULL DEFAULT 0 CHECK (stock_remaining_count >= 0),
+                    avg_days_per_pack INTEGER NOT NULL DEFAULT 30 CHECK (avg_days_per_pack >= 1),
+                    last_opened_at_ms INTEGER NULL,
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_price_book_items_ledger
+                    ON price_book_items(ledger_id, updated_at DESC);
+
+                CREATE TABLE price_book_entries (
+                    id TEXT PRIMARY KEY,
+                    item_id TEXT NOT NULL REFERENCES price_book_items(id) ON DELETE CASCADE,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    store_name TEXT NOT NULL,
+                    paid_minor INTEGER NOT NULL CHECK (paid_minor > 0),
+                    pack_quantity_micros INTEGER NOT NULL CHECK (pack_quantity_micros > 0),
+                    unit_price_minor INTEGER NOT NULL CHECK (unit_price_minor >= 0),
+                    occurred_at_ms INTEGER NOT NULL,
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_price_book_entries_item
+                    ON price_book_entries(item_id, occurred_at_ms DESC);
+
+                CREATE TABLE spend_mood_diaries (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    diary_date TEXT NOT NULL,
+                    mood TEXT NOT NULL CHECK (mood IN ('happy', 'calm', 'tired', 'anxious', 'celebrate', 'down')),
+                    headline TEXT NOT NULL,
+                    content TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(ledger_id, diary_date)
+                );
+
+                CREATE INDEX idx_spend_mood_diaries_ledger_date
+                    ON spend_mood_diaries(ledger_id, diary_date DESC);
+                """)
+        }
+
         return migrator
     }
 }
