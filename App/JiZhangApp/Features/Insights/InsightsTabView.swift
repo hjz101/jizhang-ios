@@ -22,6 +22,7 @@ struct InsightsTabView: View {
     @State private var subscriptionCandidates: [DetectedSubscriptionCandidate] = []
     @State private var monthlyReview: MonthlyReviewSummary?
     @State private var annualReview: AnnualReviewSummary?
+    @State private var workAllocation: WorkHoursAllocationSummary?
 
     @State private var selectedDay: DailySpendPoint?
     @State private var showBudgetEditor = false
@@ -70,6 +71,8 @@ struct InsightsTabView: View {
                         }
 
                         refundModeBar
+
+                        workHoursAllocationCard
 
                         if let errorMessage {
                             Text(errorMessage)
@@ -125,7 +128,7 @@ struct InsightsTabView: View {
                     loadData()
                 }
             }
-            .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)-\(selectedYear)-\(selectedMonth)-\(refundMode.rawValue)") {
+            .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)-\(environment.monthlySavingsTargetMinor)-\(selectedYear)-\(selectedMonth)-\(refundMode.rawValue)") {
                 loadData()
             }
         }
@@ -166,6 +169,98 @@ struct InsightsTabView: View {
                 }
             }
         }
+    }
+
+    private var workHoursAllocationCard: some View {
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                Label("本月工时去哪了", systemImage: "hourglass.bottomhalf.filled")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                if let allocation = workAllocation {
+                    Text(
+                        allocation.isEstimatedBaseline
+                            ? "按标准工时 · \(Money.format(allocation.hourlyRateMinor, currencyCode: currencyCode))/h"
+                            : "已打卡 \(LifeHoursFormatter.formatCompact(minutes: allocation.totalReferenceMinutes, dailyStandardMinutes: allocation.dailyStandardMinutes)) · \(Money.format(allocation.hourlyRateMinor, currencyCode: currencyCode))/h"
+                    )
+                    .font(.caption2.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06)))
+                }
+            }
+
+            if let allocation = workAllocation, !allocation.items.isEmpty {
+                GeometryReader { geometry in
+                    let totalWidth = max(1, geometry.size.width)
+                    HStack(spacing: 2) {
+                        ForEach(allocation.items) { item in
+                            let frac = max(0.02, clampedFraction(item.shareRatio))
+                            let segColor: Color = item.isSavings
+                                ? incomeColor
+                                : LedgerTheme.color(for: item.colorToken ?? "blue")
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(segColor)
+                                .frame(width: max(4, totalWidth * frac))
+                        }
+                    }
+                }
+                .frame(height: 12)
+                .clipShape(Capsule())
+
+                VStack(spacing: 8) {
+                    ForEach(allocation.items) { item in
+                        let rowColor: Color = item.isSavings
+                            ? incomeColor
+                            : LedgerTheme.color(for: item.colorToken ?? "blue")
+                        HStack(spacing: 10) {
+                            Image(systemName: item.icon ?? (item.isSavings ? "sparkles" : "tag.fill"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(rowColor)
+                                .frame(width: 26, height: 26)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(rowColor.opacity(0.14))
+                                )
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.title)
+                                    .font(.caption.weight(item.isSavings ? .semibold : .medium))
+                                    .foregroundStyle(item.isSavings ? incomeColor : .primary)
+                                    .lineLimit(1)
+                                Text("\(Money.format(item.amountMinor, currencyCode: currencyCode)) · 占 \(roundedPercent(item.shareRatio))%")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            Text(LifeHoursFormatter.format(minutes: item.lifeMinutes, dailyStandardMinutes: allocation.dailyStandardMinutes))
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(item.isSavings ? incomeColor : .primary)
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "clock.badge.questionmark")
+                        .font(.title3)
+                        .foregroundStyle(accent)
+                    Text("在「资产 → 工时与时薪」配置岗位薪资或记录本月工资后，这里会直观展示你每个月的工作时间都花在了哪些分类、以及真正留给自己的储蓄时间。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .cardContainerStyle(padding: 16, cornerRadius: 22)
     }
 
     private func summaryCard(_ summary: MonthlySummary) -> some View {
@@ -1114,6 +1209,15 @@ struct InsightsTabView: View {
                 year: selectedYear,
                 refundMode: refundMode
             )
+            let cockpit = try environment.lifeHoursService.computeDashboard(
+                ledgerID: ledgerID,
+                year: selectedYear,
+                month: selectedMonth,
+                referenceDate: Date(),
+                savingsTargetMinor: environment.monthlySavingsTargetMinor,
+                refundMode: refundMode
+            )
+            workAllocation = cockpit.workAllocation
 
             if ledger?.kind == .personal {
                 annualCompensation = try environment.salaryRepository.annualSummary(

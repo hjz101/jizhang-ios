@@ -8,6 +8,8 @@ struct TransactionRowView: View {
     let detail: TransactionDetail
     let categoriesByID: [UUID: LedgerCore.Category]
     let accountsByID: [UUID: Account]
+    var lifeRate: LifeHoursReferenceRate? = nil
+    var displayInLifeHours: Bool = false
 
     private var tx: LedgerCore.Transaction { detail.transaction }
 
@@ -75,15 +77,27 @@ struct TransactionRowView: View {
             Spacer(minLength: 8)
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text(amountText)
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(amountColor)
+                if let lifePrimary = expenseLifeHoursLabel {
+                    Text("⏱ \(lifePrimary)")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(isHeavyLifeExpense ? Color.orange : amountColor)
 
-                Text(Self.formatTime(tx.occurredAt))
-                    .font(.caption2)
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
+                    Text("\(amountText) · \(Self.formatTime(tx.occurredAt))")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                } else {
+                    Text(amountText)
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(amountColor)
+
+                    Text(Self.formatTime(tx.occurredAt))
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
         .padding(.vertical, 10)
@@ -165,6 +179,23 @@ struct TransactionRowView: View {
         }
     }
 
+    private var expenseLifeMinutes: Int64? {
+        guard tx.kind == .expense, displayInLifeHours, let lifeRate else { return nil }
+        let netMinor = max(0, detail.netPaidMinor)
+        guard netMinor > 0 else { return nil }
+        return LifeHoursFormatter.minutes(forAmountMinor: netMinor, hourlyRateMinor: lifeRate.hourlyRateMinor)
+    }
+
+    private var expenseLifeHoursLabel: String? {
+        guard let mins = expenseLifeMinutes, let lifeRate else { return nil }
+        return LifeHoursFormatter.formatCompact(minutes: mins, dailyStandardMinutes: lifeRate.dailyStandardMinutes)
+    }
+
+    private var isHeavyLifeExpense: Bool {
+        guard let mins = expenseLifeMinutes, let lifeRate else { return false }
+        return mins >= Int64(max(60, lifeRate.dailyStandardMinutes))
+    }
+
     private var amountText: String {
         switch tx.kind {
         case .expense:
@@ -201,6 +232,15 @@ struct TransactionRowView: View {
         var result: [BadgeItem] = []
         switch tx.kind {
         case .expense:
+            if let intent = tx.spendIntent {
+                let intentColor: Color = switch intent {
+                case .essential: .blue
+                case .joy: .purple
+                case .impulse: .orange
+                case .social: .pink
+                }
+                result.append(BadgeItem(id: "intent-\(intent.rawValue)", text: intent.displayName, color: intentColor))
+            }
             if tx.isSplit {
                 result.append(BadgeItem(id: "split", text: "拆单", color: .indigo))
             }

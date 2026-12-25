@@ -23,6 +23,10 @@ final class AppEnvironment {
         nonisolated static let workReminderMinute = "jizhang.app.workReminderMinute"
         nonisolated static let workReminderWeekdays = "jizhang.app.workReminderWeekdays"
         nonisolated static let pendingStagedImportPath = StagedBillImportStore.pendingStagedImportPathKey
+        nonisolated static let displayInLifeHours = "jizhang.app.displayInLifeHours"
+        nonisolated static let monthlySavingsTargetMinor = "jizhang.app.monthlySavingsTargetMinor"
+        nonisolated static let companionPersona = "jizhang.app.companionPersona"
+        nonisolated static let reflectionReminderEnabled = "jizhang.app.reflectionReminderEnabled"
     }
 
     private let userDefaults: UserDefaults
@@ -102,6 +106,32 @@ final class AppEnvironment {
             userDefaults.set(Array(valid).sorted(), forKey: Keys.workReminderWeekdays)
         }
     }
+    var displayInLifeHours: Bool {
+        didSet {
+            userDefaults.set(displayInLifeHours, forKey: Keys.displayInLifeHours)
+        }
+    }
+    var monthlySavingsTargetMinor: Int64 {
+        didSet {
+            let clamped = max(0, monthlySavingsTargetMinor)
+            if monthlySavingsTargetMinor != clamped {
+                monthlySavingsTargetMinor = clamped
+                return
+            }
+            userDefaults.set(clamped, forKey: Keys.monthlySavingsTargetMinor)
+        }
+    }
+    var companionPersona: CompanionPersona {
+        didSet {
+            userDefaults.set(companionPersona.rawValue, forKey: Keys.companionPersona)
+        }
+    }
+    var reflectionReminderEnabled: Bool {
+        didSet {
+            userDefaults.set(reflectionReminderEnabled, forKey: Keys.reflectionReminderEnabled)
+        }
+    }
+    var latestCompanionCommentary: CompanionCommentary?
     private(set) var pendingStagedImportURL: URL?
     var pendingOpenWorkLogDate: String?
     private(set) var lastMutationAtMs: Int64 {
@@ -127,6 +157,9 @@ final class AppEnvironment {
     private(set) var importPipeline: ImportPipeline
     private(set) var pendingInboxRepository: PendingInboxRepository
     private(set) var workLogRepository: WorkLogRepository
+    private(set) var lifeHoursService: LifeHoursAndSafeSpendService
+    private(set) var spendReflectionRepository: SpendReflectionRepository
+    private(set) var companionEngine: CompanionCommentaryEngine
     private(set) var smartEntryCoordinator: SmartEntryCoordinator
 
     private nonisolated static let activeDatabaseBox = ActiveDatabaseBox()
@@ -190,6 +223,18 @@ final class AppEnvironment {
             range: 0...59
         )
         self.workReminderWeekdays = Self.readWorkReminderWeekdays(from: userDefaults)
+        self.displayInLifeHours = userDefaults.bool(forKey: Keys.displayInLifeHours)
+        let storedSavingsTarget = userDefaults.object(forKey: Keys.monthlySavingsTargetMinor) as? Int64
+            ?? (userDefaults.object(forKey: Keys.monthlySavingsTargetMinor) as? NSNumber)?.int64Value
+            ?? 0
+        self.monthlySavingsTargetMinor = max(0, storedSavingsTarget)
+        self.companionPersona = userDefaults.string(forKey: Keys.companionPersona)
+            .flatMap(CompanionPersona.init(rawValue:)) ?? .sharpTongue
+        if userDefaults.object(forKey: Keys.reflectionReminderEnabled) == nil {
+            self.reflectionReminderEnabled = true
+        } else {
+            self.reflectionReminderEnabled = userDefaults.bool(forKey: Keys.reflectionReminderEnabled)
+        }
         StagedBillImportStore.pruneExpired(olderThanHours: 24, userDefaults: userDefaults)
         self.pendingStagedImportURL = StagedBillImportStore.loadPendingURL(userDefaults: userDefaults)
         self.lastMutationAtMs = storedMutationAtMs
@@ -236,6 +281,9 @@ final class AppEnvironment {
         self.importPipeline = ImportPipeline(database: db)
         self.pendingInboxRepository = PendingInboxRepository(database: db)
         self.workLogRepository = WorkLogRepository(database: db)
+        self.lifeHoursService = LifeHoursAndSafeSpendService(database: db)
+        self.spendReflectionRepository = SpendReflectionRepository(database: db)
+        self.companionEngine = CompanionCommentaryEngine()
         self.smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: db,
             merchantRuleRepository: merchantRuleRepo,
@@ -393,6 +441,9 @@ final class AppEnvironment {
         importPipeline = ImportPipeline(database: newDB)
         pendingInboxRepository = PendingInboxRepository(database: newDB)
         workLogRepository = WorkLogRepository(database: newDB)
+        lifeHoursService = LifeHoursAndSafeSpendService(database: newDB)
+        spendReflectionRepository = SpendReflectionRepository(database: newDB)
+        companionEngine = CompanionCommentaryEngine()
         smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: newDB,
             merchantRuleRepository: newMerchantRuleRepo,

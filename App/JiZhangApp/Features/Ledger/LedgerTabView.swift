@@ -37,9 +37,12 @@ struct LedgerTabView: View {
 
     @State private var activeLedger: Ledger?
     @State private var summary: MonthlySummary?
+    @State private var cockpitDashboard: CockpitDashboardSummary?
     @State private var budgetPace: BudgetPace?
     @State private var needsSalarySlip: Bool = false
+    @State private var activeWorkProfiles: [WorkProfile] = []
     @State private var unloggedWorkProfiles: [WorkProfile] = []
+    @State private var showSavingsTargetSheet: Bool = false
     @State private var pendingInboxCount: Int = 0
     @State private var transactions: [TransactionDetail] = []
     @State private var categoriesByID: [UUID: LedgerCore.Category] = [:]
@@ -166,7 +169,30 @@ struct LedgerTabView: View {
                         if isSearchActive {
                             searchResultBadge
                         } else {
-                            if let summary {
+                            if let summary, let cockpitDashboard {
+                                CockpitHeroCard(
+                                    summary: summary,
+                                    dashboard: cockpitDashboard,
+                                    budgetPace: budgetPace,
+                                    currencyCode: currencyCode,
+                                    canQuickCheckInWork: activeLedger?.kind == .personal && !activeWorkProfiles.isEmpty,
+                                    hasUnloggedWorkToday: !unloggedWorkProfiles.isEmpty,
+                                    onTapSavingsTarget: {
+                                        showSavingsTargetSheet = true
+                                    },
+                                    onTapWorkCheckIn: {
+                                        guard let ledgerID = activeLedger?.id ?? Optional(environment.activeLedgerID),
+                                              !activeWorkProfiles.isEmpty else {
+                                            return
+                                        }
+                                        workLogCheckInContext = WorkLogCheckInContext(
+                                            ledgerID: ledgerID,
+                                            profiles: unloggedWorkProfiles.isEmpty ? activeWorkProfiles : unloggedWorkProfiles,
+                                            workDate: WorkHoursFormat.todayWorkDate()
+                                        )
+                                    }
+                                )
+                            } else if let summary {
                                 MonthlySummaryCard(
                                     summary: summary,
                                     budgetPace: budgetPace,
@@ -278,11 +304,18 @@ struct LedgerTabView: View {
                     initialWorkDate: context.workDate,
                     onSaved: { _ in
                         refreshWorkLogReminder()
+                        loadData()
                     },
                     onDeleted: {
                         refreshWorkLogReminder()
+                        loadData()
                     }
                 )
+            }
+            .sheet(isPresented: $showSavingsTargetSheet) {
+                SavingsTargetSheet(currencyCode: currencyCode) {
+                    loadData()
+                }
             }
             .alert(
                 "确认删除工资单",
@@ -322,7 +355,7 @@ struct LedgerTabView: View {
         let kindKey = filterKind?.rawValue ?? "all"
         let catKey = filterCategoryID?.uuidString ?? "all"
         let accKey = filterAccountID?.uuidString ?? "all"
-        return "\(environment.activeLedgerID)-\(environment.refreshToken)-\(selectedYear)-\(selectedMonth)-\(searchScope.rawValue)-\(kindKey)-\(catKey)-\(accKey)-\(searchText)"
+        return "\(environment.activeLedgerID)-\(environment.refreshToken)-\(environment.monthlySavingsTargetMinor)-\(selectedYear)-\(selectedMonth)-\(searchScope.rawValue)-\(kindKey)-\(catKey)-\(accKey)-\(searchText)"
     }
 
     private var searchAndFilterCard: some View {
@@ -520,7 +553,7 @@ struct LedgerTabView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if group.netExpenseMinor > 0 {
-                    Text("支 \(Money.format(group.netExpenseMinor, currencyCode: currencyCode))")
+                    Text(dayGroupExpenseLabel(group.netExpenseMinor))
                         .font(.caption2.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -536,7 +569,9 @@ struct LedgerTabView: View {
                 TransactionRowView(
                     detail: detail,
                     categoriesByID: categoriesByID,
-                    accountsByID: accountsByID
+                    accountsByID: accountsByID,
+                    lifeRate: cockpitDashboard?.lifeRate,
+                    displayInLifeHours: environment.displayInLifeHours
                 )
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -814,14 +849,27 @@ struct LedgerTabView: View {
                     referenceDate: Date(),
                     refundMode: .byOccurrenceMonth
                 )
+                cockpitDashboard = try environment.lifeHoursService.computeDashboard(
+                    ledgerID: ledgerID,
+                    year: selectedYear,
+                    month: selectedMonth,
+                    referenceDate: Date(),
+                    savingsTargetMinor: environment.monthlySavingsTargetMinor,
+                    refundMode: .byOccurrenceMonth
+                )
 
                 if ledger?.kind == .personal {
                     needsSalarySlip = try environment.salaryRepository.needsCurrentMonthSlip(
                         ledgerID: ledgerID,
                         referenceDate: Date()
                     )
+                    activeWorkProfiles = try environment.workLogRepository.listProfiles(
+                        ledgerID: ledgerID,
+                        includeInactive: false
+                    )
                 } else {
                     needsSalarySlip = false
+                    activeWorkProfiles = []
                 }
 
                 transactions = try environment.transactionRepository.fetchLedgerTransactions(
@@ -834,6 +882,19 @@ struct LedgerTabView: View {
         } catch {
             errorMessage = QuickEntrySheet.friendlyError(error)
         }
+    }
+
+    private func dayGroupExpenseLabel(_ minor: Int64) -> String {
+        if environment.displayInLifeHours,
+           let rate = cockpitDashboard?.lifeRate,
+           let life = LifeHoursFormatter.compactLabel(
+               amountMinor: minor,
+               hourlyRateMinor: rate.hourlyRateMinor,
+               dailyStandardMinutes: rate.dailyStandardMinutes
+           ) {
+            return "⏱ \(life) · \(Money.format(minor, currencyCode: currencyCode))"
+        }
+        return "支 \(Money.format(minor, currencyCode: currencyCode))"
     }
 
     private static func kindFilterLabel(_ kind: TransactionKind) -> String {
