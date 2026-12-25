@@ -118,12 +118,35 @@ struct ParsePaymentScreenshotIntent: AppIntent {
     @Parameter(title: "支付截图", supportedContentTypes: [.image])
     var screenshot: IntentFile
 
-    @Parameter(title: "高置信度自动入账", default: false)
+    @Parameter(title: "高置信度自动入账", default: true)
     var autoSaveHighConfidence: Bool
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let lines = try await VisionOCRService.recognizeTextLines(from: screenshot.data)
-        guard let draft = PaymentScreenshotParser.parse(lines: lines) else {
+        let resolvedDraft: ParsedAutomationDraft?
+        if let parsed = PaymentScreenshotParser.parse(lines: lines) {
+            resolvedDraft = parsed
+        } else {
+            let joined = lines.joined(separator: " ")
+            if let nl = RuleBasedNaturalLanguageParser.parse(joined, referenceDate: Date()).first {
+                resolvedDraft = ParsedAutomationDraft(
+                    source: .screenshotOCR,
+                    kind: nl.kind,
+                    amountMinor: nl.amountMinor,
+                    occurredAtMs: nl.occurredAtMs,
+                    merchant: nl.merchant,
+                    accountHint: nil,
+                    cardLast4: nil,
+                    note: nl.note,
+                    confidence: nl.confidence,
+                    rawText: joined
+                )
+            } else {
+                resolvedDraft = nil
+            }
+        }
+
+        guard let draft = resolvedDraft else {
             return .result(dialog: IntentDialog("未能从截图中识别出有效支付金额。"))
         }
 
@@ -131,10 +154,11 @@ struct ParsePaymentScreenshotIntent: AppIntent {
             draft: draft,
             shouldSaveDirectly: { matchedAccountID in
                 autoSaveHighConfidence
-                    && draft.confidence >= 85
+                    && draft.confidence >= 80
                     && matchedAccountID != nil
                     && (draft.kind == .expense || draft.kind == .income)
-            }
+            },
+            fallbackToLastUsedAccount: autoSaveHighConfidence
         )
         return .result(dialog: IntentDialog(stringLiteral: dialogText))
     }
