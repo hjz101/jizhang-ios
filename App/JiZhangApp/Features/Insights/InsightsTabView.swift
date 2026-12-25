@@ -99,28 +99,12 @@ struct InsightsTabView: View {
                 LiquidGlassBackground()
 
                 ScrollView {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 16) {
                         LiquidGlassMonthSwitcher(year: selectedYear, month: selectedMonth) { delta in
                             shiftMonth(by: delta)
                         }
 
                         insightsSectionSwitcher
-
-                        if environment.workspaceConfig.showAIAnalystBanner {
-                            aiAnalystEntryBanner
-                        }
-
-                        if environment.workspaceConfig.showLifestyleHub {
-                            lifestyleSuperHubRow
-                        }
-
-                        if environment.workspaceConfig.showGiftAndHealthHub {
-                            giftAndHealthHubRow
-                        }
-
-                        if environment.workspaceConfig.showLifeAdminHub {
-                            lifeAdminHubRow
-                        }
 
                         if let errorMessage {
                             Text(errorMessage)
@@ -193,12 +177,25 @@ struct InsightsTabView: View {
             .navigationTitle("洞察")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showSharePoster = true
-                    } label: {
-                        Image(systemName: "square.and.arrow.up")
+                    HStack(spacing: 12) {
+                        NavigationLink {
+                            ToolboxBentoHubView()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "square.grid.2x2.fill")
+                                Text("百宝箱")
+                                    .font(.caption.weight(.semibold))
+                            }
+                        }
+                        .accessibilityLabel("百宝箱扩展模块")
+
+                        Button {
+                            showSharePoster = true
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel("生成清醒战报长图")
                     }
-                    .accessibilityLabel("生成清醒战报长图")
                 }
             }
             .sheet(isPresented: $showSharePoster) {
@@ -239,212 +236,6 @@ struct InsightsTabView: View {
             .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)-\(environment.monthlySavingsTargetMinor)-\(selectedYear)-\(selectedMonth)-\(refundMode.rawValue)") {
                 loadData()
             }
-        }
-    }
-
-    private var aiAnalystEntryBanner: some View {
-        let accent = environment.themeAccent.accentColor(for: colorScheme)
-        return NavigationLink {
-            FinanceAnalystView()
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "waveform.path.ecg.text.page.fill")
-                    .font(.title3)
-                    .foregroundStyle(Color.purple)
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(Color.purple.opacity(0.16)))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("AI 财务问数 (SQL) & 未来现金流推演")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text("自然语言只读查库画图 · 1~5 年储蓄与大额消费推演沙盒")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(accent)
-            }
-            .liquidGlassTintedCard(tint: .purple, padding: 13, cornerRadius: 20)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var lifestyleSuperHubRow: some View {
-        HStack(spacing: 10) {
-            NavigationLink {
-                SpendingMapView()
-            } label: {
-                VStack(spacing: 6) {
-                    Image(systemName: "map.fill")
-                        .font(.title3)
-                        .foregroundStyle(.blue)
-                    Text("3D 足迹地图")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-                .liquidGlassTintedCard(tint: .blue, padding: 12, cornerRadius: 18)
-            }
-            .buttonStyle(.plain)
-
-            NavigationLink {
-                SpecialProjectsView()
-            } label: {
-                VStack(spacing: 6) {
-                    Image(systemName: "airplane.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.orange)
-                    Text("专项项目账")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-                .liquidGlassTintedCard(tint: .orange, padding: 12, cornerRadius: 18)
-            }
-            .buttonStyle(.plain)
-
-            NavigationLink {
-                FinanceIslandView()
-            } label: {
-                VStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.title3)
-                        .foregroundStyle(.cyan)
-                    Text("玻璃财务岛")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-                .liquidGlassTintedCard(tint: .cyan, padding: 12, cornerRadius: 18)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private var giftAndHealthHubRow: some View {
-        HStack(spacing: 10) {
-            NavigationLink {
-                GiftLedgerView()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "gift.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.red)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("人情随礼账簿")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text("随礼/回礼参考")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
-            }
-            .buttonStyle(.plain)
-
-            NavigationLink {
-                FinancialHealthView()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "heart.text.clipboard.fill")
-                        .font(.title3)
-                        .foregroundStyle(.green)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("财务健康体检")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text("6维评分/压力测试")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .liquidGlassTintedCard(tint: .green, padding: 12, cornerRadius: 18)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private var lifeAdminHubRow: some View {
-        HStack(spacing: 8) {
-            NavigationLink {
-                InsuranceVaultView()
-            } label: {
-                VStack(spacing: 5) {
-                    Image(systemName: "cross.case.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(.teal)
-                    Text("保单库")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-                .liquidGlassTintedCard(tint: .teal, padding: 10, cornerRadius: 16)
-            }
-            .buttonStyle(.plain)
-
-            NavigationLink {
-                LifeAdminVaultView()
-            } label: {
-                VStack(spacing: 5) {
-                    Image(systemName: "crown.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(.orange)
-                    Text("会员合约")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-                .liquidGlassTintedCard(tint: .orange, padding: 10, cornerRadius: 16)
-            }
-            .buttonStyle(.plain)
-
-            NavigationLink {
-                PriceBookPantryView()
-            } label: {
-                VStack(spacing: 5) {
-                    Image(systemName: "tag.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(.indigo)
-                    Text("底价囤货")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-                .liquidGlassTintedCard(tint: .indigo, padding: 10, cornerRadius: 16)
-            }
-            .buttonStyle(.plain)
-
-            NavigationLink {
-                MoodWrappedView()
-            } label: {
-                VStack(spacing: 5) {
-                    Image(systemName: "book.pages.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(.pink)
-                    Text("情绪故事")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-                .liquidGlassTintedCard(tint: .pink, padding: 10, cornerRadius: 16)
-            }
-            .buttonStyle(.plain)
         }
     }
 

@@ -12,24 +12,51 @@ struct WorkspaceStudioView: View {
             LiquidGlassBackground()
 
             ScrollView {
-                LazyVStack(spacing: 14) {
-                    presetPickerCard($env, accent: accent)
+                LazyVStack(spacing: 16) {
+                    presetPickerCard(accent: accent)
+
+                    NavigationLink {
+                        ToolboxBentoHubView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "square.grid.2x2.fill")
+                                .font(.title2)
+                                .foregroundStyle(accent)
+                                .frame(width: 44, height: 44)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(accent.opacity(0.15)))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("百宝箱 · 按需挑选功能大卡")
+                                    .font(.headline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("当前已启用 \(environment.workspaceConfig.enabledToolboxCardIDs.count) / \(ToolboxCardID.allCases.count) 张大卡")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .liquidGlassTintedCard(tint: accent, padding: 16, cornerRadius: 24)
+                    }
+                    .buttonStyle(.plain)
+
                     homeModulesCard($env, accent: accent)
                     insightsModulesCard($env, accent: accent)
-                    themeQuickPickerCard($env, accent: accent)
+                    themeQuickPickerCard(accent: accent)
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
+                .padding(.top, 10)
                 .padding(.bottom, 28)
             }
         }
-        .navigationTitle("工作台自定义与模式")
+        .navigationTitle("大卡片布局与模式")
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func presetPickerCard(_ env: Bindable<AppEnvironment>, accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            GlassSectionHeader(title: "一键工作台模式预设", trailing: environment.workspaceConfig.preset.displayName)
+    private func presetPickerCard(accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            GlassSectionHeader(title: "一键切换整套模式", trailing: environment.workspaceConfig.preset.displayName)
 
             ForEach(WorkspacePreset.allCases) { preset in
                 let selected = environment.workspaceConfig.preset == preset
@@ -53,63 +80,55 @@ struct WorkspaceStudioView: View {
                         }
                         Spacer()
                     }
-                    .padding(12)
+                    .padding(14)
                     .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(selected ? accent.opacity(0.14) : Color.primary.opacity(0.04))
                     )
                 }
                 .buttonStyle(.plain)
             }
         }
-        .cardContainerStyle(padding: 16, cornerRadius: 22)
+        .cardContainerStyle(padding: 18, cornerRadius: 26)
     }
 
     private func homeModulesCard(_ env: Bindable<AppEnvironment>, accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            GlassSectionHeader(title: "首页「明细」模块开关")
+        VStack(alignment: .leading, spacing: 12) {
+            GlassSectionHeader(title: "首页「明细」大卡开关")
 
-            Toggle("安全可支配驾驶舱卡片（关闭则显示极简月度卡）", isOn: env.workspaceConfig.showCockpitHero)
+            Toggle("安全可支配驾驶舱大卡（关闭则显示极简月度大卡）", isOn: env.workspaceConfig.showCockpitHero)
             Divider().opacity(0.4)
-            Toggle("每日工时未打卡提醒横幅", isOn: env.workspaceConfig.showWorkReminder)
+            Toggle("每日工时未打卡提醒", isOn: env.workspaceConfig.showWorkReminder)
             Divider().opacity(0.4)
-            Toggle("毒舌 / 温柔陪伴点评卡片", isOn: env.workspaceConfig.showCompanionBanner)
+            Toggle("毒舌 / 温柔陪伴点评大卡", isOn: env.workspaceConfig.showCompanionBanner)
             Divider().opacity(0.4)
-            Toggle("即将到期固定账单横幅", isOn: env.workspaceConfig.showRecurringReminder)
+            Toggle("即将到期固定账单提醒", isOn: env.workspaceConfig.showRecurringReminder)
             Divider().opacity(0.4)
             Toggle("7 天后大额消费后悔复盘提醒", isOn: env.workspaceConfig.showReflectionAlert)
         }
         .font(.subheadline)
         .tint(accent)
-        .cardContainerStyle(padding: 16, cornerRadius: 22)
+        .cardContainerStyle(padding: 18, cornerRadius: 26)
     }
 
     private func insightsModulesCard(_ env: Bindable<AppEnvironment>, accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            GlassSectionHeader(title: "「洞察」页模块开关")
+        VStack(alignment: .leading, spacing: 12) {
+            GlassSectionHeader(title: "「洞察」核心大卡开关")
 
-            Toggle("AI 财务问数 (SQL) & 现金流推演入口", isOn: env.workspaceConfig.showAIAnalystBanner)
+            Toggle("月度预算节奏大卡", isOn: env.workspaceConfig.showBudgetPace)
             Divider().opacity(0.4)
-            Toggle("3D 足迹地图 / 专项账本 / 玻璃岛屿探索栏", isOn: env.workspaceConfig.showLifestyleHub)
-            Divider().opacity(0.4)
-            Toggle("人情随礼账簿 & 财务健康体检压力测试入口", isOn: env.workspaceConfig.showGiftAndHealthHub)
-            Divider().opacity(0.4)
-            Toggle("家庭保单 / 会员回本 / 底价囤货 / 情绪年度故事", isOn: env.workspaceConfig.showLifeAdminHub)
-            Divider().opacity(0.4)
-            Toggle("月度预算节奏卡片", isOn: env.workspaceConfig.showBudgetPace)
-            Divider().opacity(0.4)
-            Toggle("年度收支趋势图表", isOn: env.workspaceConfig.showTrendChart)
+            Toggle("年度收支趋势大图卡", isOn: env.workspaceConfig.showTrendChart)
         }
         .font(.subheadline)
         .tint(accent)
-        .cardContainerStyle(padding: 16, cornerRadius: 22)
+        .cardContainerStyle(padding: 18, cornerRadius: 26)
     }
 
-    private func themeQuickPickerCard(_ env: Bindable<AppEnvironment>, accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func themeQuickPickerCard(accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             GlassSectionHeader(title: "液态玻璃主题氛围")
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     ForEach(AppThemeAccent.allCases) { theme in
                         let selected = environment.themeAccent == theme
                         let color = theme.accentColor(for: colorScheme)
@@ -121,7 +140,7 @@ struct WorkspaceStudioView: View {
                             VStack(spacing: 6) {
                                 Circle()
                                     .fill(color.gradient)
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 36, height: 36)
                                     .overlay(
                                         Circle().stroke(selected ? Color.primary : Color.clear, lineWidth: 2.5)
                                     )
@@ -137,6 +156,6 @@ struct WorkspaceStudioView: View {
                 }
             }
         }
-        .cardContainerStyle(padding: 16, cornerRadius: 22)
+        .cardContainerStyle(padding: 18, cornerRadius: 26)
     }
 }

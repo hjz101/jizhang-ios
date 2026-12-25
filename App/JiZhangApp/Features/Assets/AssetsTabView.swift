@@ -73,21 +73,33 @@ struct AssetsTabView: View {
                 LiquidGlassBackground()
 
                 ScrollView {
-                    LazyVStack(spacing: 14) {
+                    LazyVStack(spacing: 16) {
                         if let netWorthSummary {
                             netWorthHeroCard(netWorthSummary)
                             if netWorthTrend.count >= 2 {
                                 netWorthTrendCard
                             }
-                            pendingReceivablesCard(netWorthSummary.pendingReceivableMinor)
-                            wealthPanoramaEntryCard
-                            ownedItemsEntryCard
-                            installmentsEntryCard
+                            if netWorthSummary.pendingReceivableMinor > 0 || pendingReimbursementCount > 0 {
+                                pendingReceivablesCard(netWorthSummary.pendingReceivableMinor)
+                            }
+                            if environment.workspaceConfig.isToolboxCardEnabled(.wealth)
+                                || (wealthPanorama?.investmentMarketMinor ?? 0) > 0
+                                || (wealthPanorama?.loanLiabilityMinor ?? 0) > 0 {
+                                wealthPanoramaEntryCard
+                            }
+                            if environment.workspaceConfig.isToolboxCardEnabled(.ownedItems)
+                                || (ownedItemsSummary?.activeCount ?? 0) > 0 {
+                                ownedItemsEntryCard
+                            }
+                            if (installmentSummary?.activePlanCount ?? 0) > 0 {
+                                installmentsEntryCard
+                            }
                         }
 
                         quickActionsRow
 
-                        if activeLedger?.kind == .personal {
+                        if activeLedger?.kind == .personal,
+                           (environment.workspaceConfig.isToolboxCardEnabled(.workHours) || activeWorkProfileCount > 0) {
                             workHoursCard
                         }
 

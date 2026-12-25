@@ -36,7 +36,7 @@ final class AppEnvironment {
         nonisolated static let clipboardDetectionEnabled = "jizhang.app.clipboardDetectionEnabled"
         nonisolated static let hasCompletedOnboarding = "jizhang.app.hasCompletedOnboarding"
         nonisolated static let cloudSyncConfiguration = "jizhang.app.cloudSyncConfiguration"
-        nonisolated static let workspaceConfig = "jizhang.app.workspaceConfig"
+        nonisolated static let workspaceConfig = "jizhang.app.workspaceConfig.v2"
     }
 
     private let userDefaults: UserDefaults

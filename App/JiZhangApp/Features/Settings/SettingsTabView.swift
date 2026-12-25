@@ -58,8 +58,10 @@ struct SettingsTabView: View {
                 LiquidGlassBackground()
 
                 ScrollView {
-                    LazyVStack(spacing: 14) {
+                    LazyVStack(spacing: 16) {
                         ledgerCard
+
+                        toolboxHubEntryCard
 
                         workspaceStudioEntryCard
 
@@ -291,6 +293,44 @@ struct SettingsTabView: View {
             }
             .cardContainerStyle(padding: 0, cornerRadius: 22)
         }
+    }
+
+    private var toolboxHubEntryCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let enabledCount = environment.workspaceConfig.enabledToolboxCardIDs.count
+        return NavigationLink {
+            ToolboxBentoHubView()
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.title2)
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(accent.gradient))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("百宝箱 · 按需模块大卡中心")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.primary)
+                    Text(
+                        enabledCount == 0
+                            ? "极简纯净模式 · 14 个扩展大卡待你按需挑选"
+                            : "已启用 \(enabledCount) / \(ToolboxCardID.allCases.count) 张扩展大卡 · 随时自由开关"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .liquidGlassTintedCard(tint: accent, padding: 16, cornerRadius: 26)
+        }
+        .buttonStyle(.plain)
     }
 
     private var workspaceStudioEntryCard: some View {

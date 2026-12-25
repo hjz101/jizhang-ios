@@ -1007,7 +1007,7 @@ struct LedgerTabView: View {
             LiquidGlassBackground()
 
             ScrollView {
-                LazyVStack(spacing: 14) {
+                LazyVStack(spacing: 16) {
                     LiquidGlassMonthSwitcher(year: selectedYear, month: selectedMonth) { delta in
                         shiftMonth(by: delta)
                     }
