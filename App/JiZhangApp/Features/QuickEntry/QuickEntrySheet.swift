@@ -40,6 +40,7 @@ struct QuickEntrySheet: View {
     @State private var note: String = ""
     @State private var merchant: String = ""
     @State private var selectedSpendIntent: SpendIntent? = nil
+    @State private var merchantSuggestions: [String] = []
     @State private var lifeRate: LifeHoursReferenceRate? = nil
     @State private var todayRemainingMinor: Int64? = nil
     @State private var reimbursableText: String = ""
@@ -435,6 +436,9 @@ struct QuickEntrySheet: View {
                 selectedRefundSplitID = nil
                 refundReimbursableOffsetText = ""
             }
+            .onChange(of: selectedCategoryID) { _, _ in
+                refreshMerchantSuggestions()
+            }
             .task(id: environment.refreshToken) {
                 loadContext()
             }
@@ -564,6 +568,10 @@ struct QuickEntrySheet: View {
                 categoryGrid(orderedExpenseCategories, isExpense: true)
 
                 spendIntentPickerBar
+
+                if !merchantSuggestions.isEmpty {
+                    merchantSuggestionsBar
+                }
             } else {
                 HStack(spacing: 8) {
                     Image(systemName: "square.split.2x1")
@@ -699,6 +707,37 @@ struct QuickEntrySheet: View {
             }
         }
         .cardContainerStyle(padding: 12, cornerRadius: 18)
+    }
+
+    private var merchantSuggestionsBar: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                ForEach(merchantSuggestions, id: \.self) { name in
+                    let isSelected = merchant.trimmingCharacters(in: .whitespacesAndNewlines) == name
+                    Button {
+                        withAnimation(.snappy(duration: 0.16)) {
+                            merchant = isSelected ? "" : name
+                        }
+                    } label: {
+                        Text(name)
+                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .white : .primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule()
+                                    .fill(isSelected ? accent : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.055))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
     }
 
     // MARK: - Balance Adjustment Edit Form
@@ -1367,7 +1406,12 @@ struct QuickEntrySheet: View {
 
             let validRegular = regularAccounts
             if selectedAccountID == nil || !validRegular.contains(where: { $0.id == selectedAccountID }) {
-                selectedAccountID = validRegular.first?.id
+                if let lastID = environment.lastUsedAccountID,
+                   validRegular.contains(where: { $0.id == lastID }) {
+                    selectedAccountID = lastID
+                } else {
+                    selectedAccountID = validRegular.first?.id
+                }
             }
             if toAccountID == nil || !validRegular.contains(where: { $0.id == toAccountID }) {
                 toAccountID = validRegular.dropFirst().first?.id ?? validRegular.first?.id
@@ -1393,6 +1437,7 @@ struct QuickEntrySheet: View {
             }
 
             syncCategoryForMode(mode)
+            refreshMerchantSuggestions()
 
             let now = Date()
             let nowComps = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now)
@@ -1466,6 +1511,32 @@ struct QuickEntrySheet: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func refreshMerchantSuggestions() {
+        guard let ledgerID = activeLedger?.id else {
+            merchantSuggestions = []
+            return
+        }
+        let catSuggestions = (try? environment.transactionRepository.recentMerchantSuggestions(
+            ledgerID: ledgerID,
+            categoryID: selectedCategoryID,
+            limit: 6
+        )) ?? []
+        if catSuggestions.count >= 4 {
+            merchantSuggestions = catSuggestions
+            return
+        }
+        let globalSuggestions = (try? environment.transactionRepository.recentMerchantSuggestions(
+            ledgerID: ledgerID,
+            categoryID: nil,
+            limit: 6
+        )) ?? []
+        var merged = catSuggestions
+        for item in globalSuggestions where !merged.contains(item) && merged.count < 6 {
+            merged.append(item)
+        }
+        merchantSuggestions = merged
     }
 
     private func syncCategoryForMode(_ targetMode: EntryMode) {
@@ -1794,6 +1865,7 @@ struct QuickEntrySheet: View {
                     actorID: environment.localUserID
                 )
             )
+            environment.lastUsedAccountID = accountID
             let enqueued = try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)
             let capturedIntent = selectedSpendIntent
             let capturedMerchant = merchant.nonEmpty
@@ -1863,6 +1935,7 @@ struct QuickEntrySheet: View {
                     actorID: environment.localUserID
                 )
             )
+            environment.lastUsedAccountID = accountID
             finishMutation(dismissAfter: dismissAfter, banner: "已记录收入 \(Money.format(amountMinor, currencyCode: currencyCode))")
         } catch {
             errorMessage = Self.friendlyError(error)

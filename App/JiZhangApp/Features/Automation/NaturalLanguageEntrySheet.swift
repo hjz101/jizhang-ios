@@ -22,6 +22,7 @@ struct NaturalLanguageEntrySheet: View {
         var counterpartyAccountID: UUID?
         var refundParentID: UUID?
         var occurredAt: Date
+        var spendIntent: SpendIntent? = nil
     }
 
     private static let supportedKinds: [TransactionKind] = [.expense, .income, .transfer, .refund]
@@ -394,6 +395,39 @@ struct NaturalLanguageEntrySheet: View {
                     .multilineTextAlignment(.trailing)
                     .disabled(isSaving)
             }
+
+            if item.kind == .expense {
+                HStack(spacing: 6) {
+                    Text("意图")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 52, alignment: .leading)
+                    ForEach(SpendIntent.allCases) { intent in
+                        let isSelected = draft.wrappedValue.spendIntent == intent
+                        let tint: Color = switch intent {
+                        case .essential: .blue
+                        case .joy: .purple
+                        case .impulse: .orange
+                        case .social: .pink
+                        }
+                        Button {
+                            draft.wrappedValue.spendIntent = isSelected ? nil : intent
+                        } label: {
+                            Text(intent.displayName)
+                                .font(.caption2.weight(isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? .white : tint)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 26)
+                                .background(
+                                    Capsule()
+                                        .fill(isSelected ? tint : tint.opacity(colorScheme == .dark ? 0.18 : 0.10))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isSaving)
+                    }
+                }
+            }
         }
         .opacity(item.isSelected ? 1 : 0.6)
         .cardContainerStyle(padding: 14, cornerRadius: 22)
@@ -619,6 +653,8 @@ struct NaturalLanguageEntrySheet: View {
         defer { isSaving = false }
 
         var savedIDs: Set<UUID> = []
+        var enqueuedReflection = false
+        var lastExpenseForCompanion: (amountMinor: Int64, merchant: String?, intent: SpendIntent?, occurredMs: Int64)?
         do {
             for entry in validated {
                 let occurredMs = Int64((entry.draft.occurredAt.timeIntervalSince1970 * 1000).rounded())
@@ -627,7 +663,7 @@ struct NaturalLanguageEntrySheet: View {
 
                 switch entry.draft.kind {
                 case .expense:
-                    _ = try environment.transactionRepository.createExpense(
+                    let created = try environment.transactionRepository.createExpense(
                         CreateExpenseInput(
                             ledgerID: ledgerID,
                             accountID: entry.accountID,
@@ -636,9 +672,15 @@ struct NaturalLanguageEntrySheet: View {
                             occurredAtMs: occurredMs,
                             merchant: merchant,
                             note: note,
+                            spendIntent: entry.draft.spendIntent,
                             actorID: environment.localUserID
                         )
                     )
+                    environment.lastUsedAccountID = entry.accountID
+                    if (try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)) != nil {
+                        enqueuedReflection = true
+                    }
+                    lastExpenseForCompanion = (entry.amountMinor, merchant, entry.draft.spendIntent, occurredMs)
                 case .income:
                     _ = try environment.transactionRepository.createIncome(
                         CreateIncomeInput(
@@ -685,6 +727,35 @@ struct NaturalLanguageEntrySheet: View {
 
             errorMessage = nil
             environment.notifyMutation()
+            if enqueuedReflection || lastExpenseForCompanion != nil {
+                let env = environment
+                let lastExp = lastExpenseForCompanion
+                let currency = currencyCode
+                Task {
+                    if enqueuedReflection {
+                        await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)
+                    }
+                    if let lastExp {
+                        let remark = await env.companionEngine.commentOnExpense(
+                            persona: env.companionPersona,
+                            amountMinor: lastExp.amountMinor,
+                            currencyCode: currency,
+                            merchant: lastExp.merchant,
+                            spendIntent: lastExp.intent,
+                            occurredAtMs: lastExp.occurredMs,
+                            lifeMinutes: nil,
+                            todayRemainingMinor: nil,
+                            useOnDeviceAI: env.useOnDeviceAI,
+                            byokConfiguration: env.byokConfiguration,
+                            secretStore: env.secretStore,
+                            httpTransport: URLSessionHTTPTransport()
+                        )
+                        await MainActor.run {
+                            env.latestCompanionCommentary = remark
+                        }
+                    }
+                }
+            }
             onSaved?()
             dismiss()
         } catch {

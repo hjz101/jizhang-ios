@@ -431,6 +431,13 @@ struct TransactionDetailSheet: View {
                     Divider().padding(.leading, 14)
                 }
 
+                if tx.kind == .expense || tx.kind == .income || tx.kind == .transfer {
+                    actionRow(title: "再记一笔（复制为今日）", systemImage: "doc.on.doc", tint: environment.themeAccent.accentColor(for: colorScheme)) {
+                        duplicateAsToday()
+                    }
+                    Divider().padding(.leading, 14)
+                }
+
                 if tx.kind == .expense {
                     actionRow(title: "发起退款", systemImage: "arrow.uturn.backward", tint: environment.themeAccent.accentColor(for: colorScheme)) {
                         onRequestRefund(detail)
@@ -529,6 +536,74 @@ struct TransactionDetailSheet: View {
         case .settled: "已核销"
         case .writtenOff: "已转个人"
         case .some(.none), nil: "无需报销"
+        }
+    }
+
+    private func duplicateAsToday() {
+        let nowMs = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+        do {
+            switch tx.kind {
+            case .expense:
+                let splits = detail.splits.map {
+                    SplitInput(
+                        categoryID: $0.categoryID,
+                        amountMinor: $0.amountMinor,
+                        reimbursableMinor: $0.reimbursableMinor,
+                        note: $0.note
+                    )
+                }
+                let created = try environment.transactionRepository.createExpense(
+                    CreateExpenseInput(
+                        ledgerID: tx.ledgerID,
+                        accountID: tx.accountID,
+                        categoryID: tx.categoryID,
+                        amountMinor: tx.amountMinor,
+                        reimbursableMinor: splits.isEmpty ? tx.reimbursableMinor : 0,
+                        splits: splits,
+                        occurredAtMs: nowMs,
+                        merchant: tx.merchant,
+                        note: tx.note,
+                        spendIntent: tx.spendIntent,
+                        actorID: environment.localUserID
+                    )
+                )
+                _ = try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)
+            case .income:
+                _ = try environment.transactionRepository.createIncome(
+                    CreateIncomeInput(
+                        ledgerID: tx.ledgerID,
+                        accountID: tx.accountID,
+                        categoryID: tx.categoryID,
+                        amountMinor: tx.amountMinor,
+                        occurredAtMs: nowMs,
+                        merchant: tx.merchant,
+                        note: tx.note,
+                        actorID: environment.localUserID
+                    )
+                )
+            case .transfer:
+                guard let toID = tx.counterpartyAccountID else { return }
+                _ = try environment.transactionRepository.createTransfer(
+                    CreateTransferInput(
+                        ledgerID: tx.ledgerID,
+                        fromAccountID: tx.accountID,
+                        toAccountID: toID,
+                        amountMinor: tx.amountMinor,
+                        feeMinor: tx.feeMinor,
+                        occurredAtMs: nowMs,
+                        note: tx.note,
+                        actorID: environment.localUserID
+                    )
+                )
+            default:
+                return
+            }
+            reflectionHapticTrigger &+= 1
+            environment.notifyMutation()
+            onMutated()
+            dismiss()
+        } catch {
+            errorMessage = QuickEntrySheet.friendlyError(error)
         }
     }
 

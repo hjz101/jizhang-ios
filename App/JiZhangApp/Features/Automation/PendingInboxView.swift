@@ -12,6 +12,7 @@ struct PendingInboxView: View {
         var refundParentID: UUID?
         var merchantText: String
         var noteText: String
+        var spendIntent: SpendIntent? = nil
     }
 
     @State private var loadedLedgerID: UUID?
@@ -85,6 +86,29 @@ struct PendingInboxView: View {
                             trailing: "\(items.count) 笔",
                             trailingMonospaced: true
                         )
+
+                        if readyConfirmableItems.count > 1 {
+                            Button {
+                                confirmAllReadyItems()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("一键确认全部已就绪项（\(readyConfirmableItems.count) 笔）")
+                                        .font(.subheadline.weight(.semibold))
+                                        .monospacedDigit()
+                                }
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(
+                                    Capsule()
+                                        .fill(environment.themeAccent.accentColor(for: colorScheme))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!busyItemIDs.isEmpty)
+                        }
 
                         ForEach(items) { item in
                             itemCard(item)
@@ -265,6 +289,39 @@ struct PendingInboxView: View {
                         .font(.subheadline)
                         .multilineTextAlignment(.trailing)
                         .disabled(isBusy)
+                }
+
+                if item.kind == .expense {
+                    HStack(spacing: 6) {
+                        Label("意图", systemImage: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 58, alignment: .leading)
+                        ForEach(SpendIntent.allCases) { intent in
+                            let isSelected = draft.wrappedValue.spendIntent == intent
+                            let tint: Color = switch intent {
+                            case .essential: .blue
+                            case .joy: .purple
+                            case .impulse: .orange
+                            case .social: .pink
+                            }
+                            Button {
+                                draft.wrappedValue.spendIntent = isSelected ? nil : intent
+                            } label: {
+                                Text(intent.displayName)
+                                    .font(.caption2.weight(isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? .white : tint)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 26)
+                                    .background(
+                                        Capsule()
+                                            .fill(isSelected ? tint : tint.opacity(colorScheme == .dark ? 0.18 : 0.10))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isBusy)
+                        }
+                    }
                 }
             }
 
@@ -494,6 +551,75 @@ struct PendingInboxView: View {
         }
     }
 
+    private var readyConfirmableItems: [PendingInboxItem] {
+        items.filter { item in
+            guard !busyItemIDs.contains(item.id) else { return false }
+            let draft = drafts[item.id] ?? makeDefaultDraft(for: item)
+            guard let accountID = draft.accountID else { return false }
+            if item.kind == .transfer {
+                guard let targetID = draft.counterpartyAccountID, targetID != accountID else { return false }
+            }
+            if item.kind == .refund {
+                guard draft.refundParentID != nil else { return false }
+            }
+            return true
+        }
+    }
+
+    private func confirmAllReadyItems() {
+        let targets = readyConfirmableItems
+        guard !targets.isEmpty else { return }
+        guard loadedLedgerID == environment.activeLedgerID else {
+            errorMessage = "当前账本已切换，已刷新收件箱。"
+            loadData()
+            return
+        }
+
+        var succeededCount = 0
+        var enqueuedReflection = false
+        for item in targets {
+            let draft = drafts[item.id] ?? makeDefaultDraft(for: item)
+            guard let accountID = draft.accountID else { continue }
+            busyItemIDs.insert(item.id)
+            do {
+                let created = try environment.pendingInboxRepository.confirmItem(
+                    id: item.id,
+                    accountID: accountID,
+                    categoryID: (item.kind == .expense || item.kind == .income) ? draft.categoryID : nil,
+                    counterpartyAccountID: item.kind == .transfer ? draft.counterpartyAccountID : nil,
+                    refundParentID: item.kind == .refund ? draft.refundParentID : nil,
+                    merchant: draft.merchantText,
+                    note: draft.noteText,
+                    spendIntent: item.kind == .expense ? draft.spendIntent : nil,
+                    actorID: environment.localUserID
+                )
+                if item.kind == .expense,
+                   (try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)) != nil {
+                    enqueuedReflection = true
+                }
+                drafts.removeValue(forKey: item.id)
+                succeededCount += 1
+            } catch {
+                errorMessage = "已确认 \(succeededCount) 笔，部分草稿失败：\(Self.friendlyError(error))"
+                busyItemIDs.remove(item.id)
+                break
+            }
+            busyItemIDs.remove(item.id)
+        }
+
+        if succeededCount > 0 {
+            statusMessage = "已批量确认入账 \(succeededCount) 笔"
+            environment.notifyMutation()
+            if enqueuedReflection {
+                let env = environment
+                Task {
+                    await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)
+                }
+            }
+        }
+        loadData()
+    }
+
     private func confirmItem(_ item: PendingInboxItem) {
         guard !busyItemIDs.contains(item.id) else { return }
         guard loadedLedgerID == environment.activeLedgerID, item.ledgerID == environment.activeLedgerID else {
@@ -522,7 +648,7 @@ struct PendingInboxView: View {
         defer { busyItemIDs.remove(item.id) }
 
         do {
-            _ = try environment.pendingInboxRepository.confirmItem(
+            let created = try environment.pendingInboxRepository.confirmItem(
                 id: item.id,
                 accountID: accountID,
                 categoryID: (item.kind == .expense || item.kind == .income) ? draft.categoryID : nil,
@@ -530,8 +656,16 @@ struct PendingInboxView: View {
                 refundParentID: item.kind == .refund ? draft.refundParentID : nil,
                 merchant: draft.merchantText,
                 note: draft.noteText,
+                spendIntent: item.kind == .expense ? draft.spendIntent : nil,
                 actorID: environment.localUserID
             )
+            if item.kind == .expense,
+               (try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)) != nil {
+                let env = environment
+                Task {
+                    await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)
+                }
+            }
             let label = draft.merchantText.nonEmpty ?? Self.kindLabel(item.kind)
             statusMessage = "已确认入账：\(label) \(formattedAmount(for: item))"
             errorMessage = nil

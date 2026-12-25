@@ -688,6 +688,16 @@ struct LedgerTabView: View {
                         }
                     }
 
+                    if detail.transaction.kind == .expense
+                        || detail.transaction.kind == .income
+                        || detail.transaction.kind == .transfer {
+                        Button {
+                            duplicateTransactionAsToday(detail)
+                        } label: {
+                            Label("再记一笔（复制为今日）", systemImage: "doc.on.doc")
+                        }
+                    }
+
                     Button(role: .destructive) {
                         if detail.transaction.kind == .salaryCredit && detail.transaction.salaryRecordID != nil {
                             pendingSalaryDeleteDetail = detail
@@ -1120,6 +1130,78 @@ struct LedgerTabView: View {
         case .reimbursementSettlement: .reimbursement
         case .salaryCredit: .salary
         case .balanceAdjustment: .expense
+        }
+    }
+
+    private func duplicateTransactionAsToday(_ detail: TransactionDetail) {
+        let tx = detail.transaction
+        let nowMs = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+        do {
+            switch tx.kind {
+            case .expense:
+                let splits = detail.splits.map {
+                    SplitInput(
+                        categoryID: $0.categoryID,
+                        amountMinor: $0.amountMinor,
+                        reimbursableMinor: $0.reimbursableMinor,
+                        note: $0.note
+                    )
+                }
+                let created = try environment.transactionRepository.createExpense(
+                    CreateExpenseInput(
+                        ledgerID: tx.ledgerID,
+                        accountID: tx.accountID,
+                        categoryID: tx.categoryID,
+                        amountMinor: tx.amountMinor,
+                        reimbursableMinor: splits.isEmpty ? tx.reimbursableMinor : 0,
+                        splits: splits,
+                        occurredAtMs: nowMs,
+                        merchant: tx.merchant,
+                        note: tx.note,
+                        spendIntent: tx.spendIntent,
+                        actorID: environment.localUserID
+                    )
+                )
+                if (try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)) != nil {
+                    let env = environment
+                    Task {
+                        await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)
+                    }
+                }
+            case .income:
+                _ = try environment.transactionRepository.createIncome(
+                    CreateIncomeInput(
+                        ledgerID: tx.ledgerID,
+                        accountID: tx.accountID,
+                        categoryID: tx.categoryID,
+                        amountMinor: tx.amountMinor,
+                        occurredAtMs: nowMs,
+                        merchant: tx.merchant,
+                        note: tx.note,
+                        actorID: environment.localUserID
+                    )
+                )
+            case .transfer:
+                guard let toID = tx.counterpartyAccountID else { return }
+                _ = try environment.transactionRepository.createTransfer(
+                    CreateTransferInput(
+                        ledgerID: tx.ledgerID,
+                        fromAccountID: tx.accountID,
+                        toAccountID: toID,
+                        amountMinor: tx.amountMinor,
+                        feeMinor: tx.feeMinor,
+                        occurredAtMs: nowMs,
+                        note: tx.note,
+                        actorID: environment.localUserID
+                    )
+                )
+            default:
+                return
+            }
+            environment.notifyMutation()
+            loadData()
+        } catch {
+            errorMessage = QuickEntrySheet.friendlyError(error)
         }
     }
 

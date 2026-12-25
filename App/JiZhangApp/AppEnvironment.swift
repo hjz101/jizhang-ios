@@ -27,6 +27,11 @@ final class AppEnvironment {
         nonisolated static let monthlySavingsTargetMinor = "jizhang.app.monthlySavingsTargetMinor"
         nonisolated static let companionPersona = "jizhang.app.companionPersona"
         nonisolated static let reflectionReminderEnabled = "jizhang.app.reflectionReminderEnabled"
+        nonisolated static let lastUsedAccountID = "jizhang.app.lastUsedAccountID"
+        nonisolated static let isPrivacyMaskEnabled = "jizhang.app.isPrivacyMaskEnabled"
+        nonisolated static let isBiometricLockEnabled = "jizhang.app.isBiometricLockEnabled"
+        nonisolated static let billReminderEnabled = "jizhang.app.billReminderEnabled"
+        nonisolated static let billReminderDaysBefore = "jizhang.app.billReminderDaysBefore"
     }
 
     private let userDefaults: UserDefaults
@@ -129,6 +134,36 @@ final class AppEnvironment {
     var reflectionReminderEnabled: Bool {
         didSet {
             userDefaults.set(reflectionReminderEnabled, forKey: Keys.reflectionReminderEnabled)
+        }
+    }
+    var lastUsedAccountID: UUID? {
+        didSet {
+            userDefaults.set(lastUsedAccountID?.uuidString, forKey: Keys.lastUsedAccountID)
+        }
+    }
+    var isPrivacyMaskEnabled: Bool {
+        didSet {
+            userDefaults.set(isPrivacyMaskEnabled, forKey: Keys.isPrivacyMaskEnabled)
+        }
+    }
+    var isBiometricLockEnabled: Bool {
+        didSet {
+            userDefaults.set(isBiometricLockEnabled, forKey: Keys.isBiometricLockEnabled)
+        }
+    }
+    var billReminderEnabled: Bool {
+        didSet {
+            userDefaults.set(billReminderEnabled, forKey: Keys.billReminderEnabled)
+        }
+    }
+    var billReminderDaysBefore: Int {
+        didSet {
+            let clamped = min(max(billReminderDaysBefore, 1), 7)
+            if billReminderDaysBefore != clamped {
+                billReminderDaysBefore = clamped
+                return
+            }
+            userDefaults.set(clamped, forKey: Keys.billReminderDaysBefore)
         }
     }
     var latestCompanionCommentary: CompanionCommentary?
@@ -236,6 +271,16 @@ final class AppEnvironment {
         } else {
             self.reflectionReminderEnabled = userDefaults.bool(forKey: Keys.reflectionReminderEnabled)
         }
+        self.lastUsedAccountID = userDefaults.string(forKey: Keys.lastUsedAccountID).flatMap(UUID.init(uuidString:))
+        self.isPrivacyMaskEnabled = userDefaults.bool(forKey: Keys.isPrivacyMaskEnabled)
+        self.isBiometricLockEnabled = userDefaults.bool(forKey: Keys.isBiometricLockEnabled)
+        self.billReminderEnabled = userDefaults.bool(forKey: Keys.billReminderEnabled)
+        self.billReminderDaysBefore = Self.readClampedInt(
+            from: userDefaults,
+            key: Keys.billReminderDaysBefore,
+            defaultValue: 2,
+            range: 1...7
+        )
         StagedBillImportStore.pruneExpired(olderThanHours: 24, userDefaults: userDefaults)
         self.pendingStagedImportURL = StagedBillImportStore.loadPendingURL(userDefaults: userDefaults)
         self.lastMutationAtMs = storedMutationAtMs
