@@ -287,3 +287,37 @@ public enum RecurringRepositoryError: Error, Sendable, Equatable {
     case unsupportedAutoPostKind(RecurringRuleKind)
     case invalidCalendarCalculation
 }
+
+public struct AutoPostBatchResult: Sendable, Equatable {
+    public let postedCount: Int
+    public let totalPostedMinor: Int64
+    public let postedTitles: [String]
+
+    public init(postedCount: Int, totalPostedMinor: Int64, postedTitles: [String]) {
+        self.postedCount = postedCount
+        self.totalPostedMinor = totalPostedMinor
+        self.postedTitles = postedTitles
+    }
+}
+
+public struct SubscriptionRadarSummary: Sendable, Equatable {
+    public let activeExpenseRuleCount: Int
+    public let monthlyEquivalentMinor: Int64
+    public let annualizedMinor: Int64
+    public let annualizedWorkDays: Decimal?
+    public let renewingWithin7DaysCount: Int
+
+    public init(
+        activeExpenseRuleCount: Int,
+        monthlyEquivalentMinor: Int64,
+        annualizedMinor: Int64,
+        annualizedWorkDays: Decimal?,
+        renewingWithin7DaysCount: Int
+    ) {
+        self.activeExpenseRuleCount = activeExpenseRuleCount
+        self.monthlyEquivalentMinor = monthlyEquivalentMinor
+        self.annualizedMinor = annualizedMinor
+        self.annualizedWorkDays = annualizedWorkDays
+        self.renewingWithin7DaysCount = renewingWithin7DaysCount
+    }
+}

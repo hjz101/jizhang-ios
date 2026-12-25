@@ -1451,4 +1451,55 @@ public struct InsightsService: Sendable {
     private static func date(fromMs ms: Int64) -> Date {
         Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
     }
+
+    /// Computes zero-spend ("No-Spend Day") statistics for elapsed days in the given month.
+    public func noSpendStreakSummary(
+        from points: [DailySpendPoint],
+        year: Int,
+        month: Int,
+        referenceDate: Date = Date()
+    ) -> NoSpendStreakSummary {
+        guard !points.isEmpty else {
+            return NoSpendStreakSummary(noSpendDaysCount: 0, elapsedDaysCount: 0, currentStreakDays: 0, longestStreakDays: 0)
+        }
+        let nowComps = calendar.dateComponents([.year, .month, .day], from: referenceDate)
+        let currentYear = nowComps.year ?? year
+        let currentMonth = nowComps.month ?? month
+        let currentDay = nowComps.day ?? points.count
+
+        let maxElapsedDay: Int
+        if year > currentYear || (year == currentYear && month > currentMonth) {
+            maxElapsedDay = 0
+        } else if year == currentYear && month == currentMonth {
+            maxElapsedDay = min(points.count, max(0, currentDay))
+        } else {
+            maxElapsedDay = points.count
+        }
+
+        guard maxElapsedDay > 0 else {
+            return NoSpendStreakSummary(noSpendDaysCount: 0, elapsedDaysCount: 0, currentStreakDays: 0, longestStreakDays: 0)
+        }
+
+        let elapsed = points.sorted(by: { $0.day < $1.day }).filter { $0.day <= maxElapsedDay }
+        var noSpendCount = 0
+        var longest = 0
+        var running = 0
+
+        for point in elapsed {
+            if point.netExpenseMinor <= 0 {
+                noSpendCount += 1
+                running += 1
+                longest = max(longest, running)
+            } else {
+                running = 0
+            }
+        }
+
+        return NoSpendStreakSummary(
+            noSpendDaysCount: noSpendCount,
+            elapsedDaysCount: elapsed.count,
+            currentStreakDays: running,
+            longestStreakDays: longest
+        )
+    }
 }

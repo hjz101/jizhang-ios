@@ -48,6 +48,8 @@ public struct TransactionRepository: Sendable {
             kind: .expense,
             amountMinor: input.amountMinor,
             currencyCode: account.currencyCode,
+            originalAmountMinor: input.originalAmountMinor,
+            originalCurrencyCode: input.originalCurrencyCode,
             occurredAt: input.occurredAtMs,
             accountID: account.id,
             categoryID: input.categoryID,
@@ -136,6 +138,8 @@ public struct TransactionRepository: Sendable {
             kind: .income,
             amountMinor: input.amountMinor,
             currencyCode: account.currencyCode,
+            originalAmountMinor: input.originalAmountMinor,
+            originalCurrencyCode: input.originalCurrencyCode,
             occurredAt: input.occurredAtMs,
             accountID: account.id,
             categoryID: input.categoryID,
@@ -937,6 +941,8 @@ public struct TransactionRepository: Sendable {
 
                     tx.amountMinor = input.amountMinor
                     tx.currencyCode = account.currencyCode
+                    tx.originalAmountMinor = input.originalAmountMinor
+                    tx.originalCurrencyCode = input.originalCurrencyCode
                     tx.occurredAt = input.occurredAtMs
                     tx.accountID = account.id
                     tx.categoryID = input.categoryID

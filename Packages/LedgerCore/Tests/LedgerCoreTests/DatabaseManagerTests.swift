@@ -384,12 +384,15 @@ import Testing
         "v4_recurring_anchor_day",
         "v5_work_hours_ledger",
         "v6_intent_tags_and_regret_reviews",
-        "v7_cooling_wishlist"
+        "v7_cooling_wishlist",
+        "v8_power_features"
     ])
     let txColumns = try upgraded.reader.read { db in
         try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('transactions')")
     }
     #expect(txColumns.contains("spend_intent"))
+    #expect(txColumns.contains("original_amount_minor"))
+    #expect(txColumns.contains("original_currency_code"))
     let recurringColumns = try upgraded.reader.read { db in
         try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('recurring_rules')")
     }

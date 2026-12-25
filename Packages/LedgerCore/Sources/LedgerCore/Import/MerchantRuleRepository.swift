@@ -28,6 +28,7 @@ public struct MerchantCategoryRule: Codable, FetchableRecord, PersistableRecord,
     public var matchType: MerchantRuleMatchType
     public var targetCategoryID: UUID
     public var defaultAccountID: UUID?
+    public var defaultSpendIntent: SpendIntent?
     public var hitCount: Int
     public var manualWeight: Int
     public var createdAt: Int64
@@ -41,6 +42,7 @@ public struct MerchantCategoryRule: Codable, FetchableRecord, PersistableRecord,
         matchType: MerchantRuleMatchType,
         targetCategoryID: UUID,
         defaultAccountID: UUID? = nil,
+        defaultSpendIntent: SpendIntent? = nil,
         hitCount: Int = 0,
         manualWeight: Int = 1,
         createdAt: Int64,
@@ -53,6 +55,7 @@ public struct MerchantCategoryRule: Codable, FetchableRecord, PersistableRecord,
         self.matchType = matchType
         self.targetCategoryID = targetCategoryID
         self.defaultAccountID = defaultAccountID
+        self.defaultSpendIntent = defaultSpendIntent
         self.hitCount = hitCount
         self.manualWeight = manualWeight
         self.createdAt = createdAt
@@ -67,6 +70,7 @@ public struct MerchantCategoryRule: Codable, FetchableRecord, PersistableRecord,
         case matchType = "match_type"
         case targetCategoryID = "target_category_id"
         case defaultAccountID = "default_account_id"
+        case defaultSpendIntent = "default_spend_intent"
         case hitCount = "hit_count"
         case manualWeight = "manual_weight"
         case createdAt = "created_at"
@@ -79,11 +83,18 @@ public struct MerchantRuleMatch: Sendable, Equatable {
     public let rule: MerchantCategoryRule
     public let categoryID: UUID
     public let defaultAccountID: UUID?
+    public let defaultSpendIntent: SpendIntent?
 
-    public init(rule: MerchantCategoryRule, categoryID: UUID, defaultAccountID: UUID?) {
+    public init(
+        rule: MerchantCategoryRule,
+        categoryID: UUID,
+        defaultAccountID: UUID?,
+        defaultSpendIntent: SpendIntent? = nil
+    ) {
         self.rule = rule
         self.categoryID = categoryID
         self.defaultAccountID = defaultAccountID
+        self.defaultSpendIntent = defaultSpendIntent
     }
 }
 
@@ -113,6 +124,7 @@ public struct MerchantRuleRepository: Sendable {
         matchType: MerchantRuleMatchType,
         targetCategoryID: UUID,
         defaultAccountID: UUID? = nil,
+        defaultSpendIntent: SpendIntent? = nil,
         manualWeight: Int? = nil
     ) throws -> MerchantCategoryRule {
         let trimmedPattern = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -152,6 +164,7 @@ public struct MerchantRuleRepository: Sendable {
                 existingByID.matchType = matchType
                 existingByID.targetCategoryID = targetCategoryID
                 existingByID.defaultAccountID = defaultAccountID
+                existingByID.defaultSpendIntent = targetCategory.direction == .expense ? defaultSpendIntent : nil
                 if let resolvedWeight {
                     existingByID.manualWeight = resolvedWeight
                 }
@@ -170,6 +183,7 @@ public struct MerchantRuleRepository: Sendable {
                 existing.pattern = trimmedPattern
                 existing.targetCategoryID = targetCategoryID
                 existing.defaultAccountID = defaultAccountID
+                existing.defaultSpendIntent = targetCategory.direction == .expense ? defaultSpendIntent : nil
                 if let resolvedWeight {
                     existing.manualWeight = resolvedWeight
                 }
@@ -185,6 +199,7 @@ public struct MerchantRuleRepository: Sendable {
                 matchType: matchType,
                 targetCategoryID: targetCategoryID,
                 defaultAccountID: defaultAccountID,
+                defaultSpendIntent: targetCategory.direction == .expense ? defaultSpendIntent : nil,
                 hitCount: 0,
                 manualWeight: resolvedWeight ?? 1,
                 createdAt: nowMs,
@@ -396,7 +411,8 @@ public struct MerchantRuleRepository: Sendable {
                 return MerchantRuleMatch(
                     rule: rule,
                     categoryID: rule.targetCategoryID,
-                    defaultAccountID: resolvedAccountID
+                    defaultAccountID: resolvedAccountID,
+                    defaultSpendIntent: rule.defaultSpendIntent
                 )
             }
         }

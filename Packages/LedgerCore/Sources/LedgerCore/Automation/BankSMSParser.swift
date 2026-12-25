@@ -71,8 +71,15 @@ public enum BankSMSParser {
         ("民生银行", ["民生银行", "95568"]),
         ("光大银行", ["光大银行", "95595"]),
         ("广发银行", ["广发银行", "95508"]),
-        ("邮储银行", ["邮储银行", "95580"]),
-        ("华夏银行", ["华夏银行", "95577"])
+        ("邮储银行", ["邮储银行", "中国邮政储蓄银行", "95580"]),
+        ("华夏银行", ["华夏银行", "95577"]),
+        ("上海银行", ["上海银行", "95594"]),
+        ("北京银行", ["北京银行", "95526"]),
+        ("宁波银行", ["宁波银行", "95574"]),
+        ("微众银行", ["微众银行", "95384"]),
+        ("网商银行", ["网商银行", "95188"]),
+        ("支付宝", ["支付宝", "花呗"]),
+        ("微信支付", ["微信支付", "财付通"])
     ]
     private static let promoPrefixes = ["满", "最高", "可享", "预计", "拟", "应"]
     private static let excludedParenTokens = [
@@ -81,12 +88,12 @@ public enum BankSMSParser {
 
     // Ordered longest-first so refund clauses like "退货/退款入账" match before "入账".
     private static let actionAmountRegex = try! NSRegularExpression(
-        pattern: #"(退货/退款入账|退款入账|退货入账|消费退款|消费退货|退款|退货|消费支出|消费|支出|扣款|转出|取款|支取|付款|支付|工资收入|代发工资|存入工资|收入|存入|入账|转入|代发)(?:\s*金额[为:：]?)?\s*(人民币|RMB|CNY|¥|￥)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\d|\.\d)\s*(元)?"#,
+        pattern: #"(退货/退款入账|退款入账|退货入账|消费退款|消费退货|退款|退货|刷卡消费|银联消费|快捷支付|网上支付|支付宝扣款|财付通扣款|转账支出|消费支出|消费|支出|扣款|转出|取款|支取|付款|支付|工资收入|代发工资|存入工资|转账收入|收入|存入|入账|转入|代发)(?:\s*(?:金额)?[为:：]?)?\s*(人民币|RMB|CNY|¥|￥)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\d|\.\d)\s*(元)?"#,
         options: [.caseInsensitive]
     )
     private static let cardLast4Patterns = [
-        try! NSRegularExpression(pattern: #"尾号\s*(\d{4})"#),
-        try! NSRegularExpression(pattern: #"(?:账户|卡号)\s*(\d{4})"#),
+        try! NSRegularExpression(pattern: #"尾号(?:为)?\s*(\d{4})"#),
+        try! NSRegularExpression(pattern: #"(?:账户|卡号)(?:尾号)?\s*\*?(\d{4})"#),
         try! NSRegularExpression(pattern: #"(\d{4})卡"#)
     ]
     private static let explicitMerchantRegex = try! NSRegularExpression(

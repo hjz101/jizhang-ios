@@ -377,6 +377,122 @@ public struct RecurringRuleRepository: Sendable {
         }
     }
 
+    /// Automatically posts all active due recurring rules with `autoPost == true` (excluding `.salaryCredit`).
+    /// Caps catch-up per rule to 12 occurrences to prevent runaway loops on stale dates.
+    @discardableResult
+    public func autoPostDueRules(
+        ledgerID: UUID,
+        actorID: UUID,
+        referenceDate: Date = Date()
+    ) throws -> AutoPostBatchResult {
+        let startOfToday = calendar.startOfDay(for: referenceDate)
+        guard let endOfTodayExclusive = calendar.date(byAdding: .day, value: 1, to: startOfToday) else {
+            throw RecurringRepositoryError.invalidCalendarCalculation
+        }
+        let endOfTodayExclusiveMs = Self.timestampMs(from: endOfTodayExclusive)
+        let activeAutoRules = try listRules(ledgerID: ledgerID, includeInactive: false, includeDeleted: false)
+            .filter { $0.autoPost && $0.kind != .salaryCredit && $0.nextDueAt < endOfTodayExclusiveMs }
+
+        var postedCount = 0
+        var totalPostedMinor: Int64 = 0
+        var postedTitles: [String] = []
+
+        for initialRule in activeAutoRules {
+            var currentRule = initialRule
+            var iterations = 0
+            while currentRule.nextDueAt < endOfTodayExclusiveMs && iterations < 12 {
+                let result = try postDueRule(
+                    id: currentRule.id,
+                    actorID: actorID,
+                    occurredAt: currentRule.nextDueAt
+                )
+                postedCount += 1
+                totalPostedMinor += result.transaction.amountMinor
+                if !postedTitles.contains(currentRule.title) {
+                    postedTitles.append(currentRule.title)
+                }
+                currentRule = result.updatedRule
+                iterations += 1
+            }
+        }
+
+        return AutoPostBatchResult(
+            postedCount: postedCount,
+            totalPostedMinor: totalPostedMinor,
+            postedTitles: postedTitles
+        )
+    }
+
+    /// Computes annualized subscription/fixed expense radar metrics across all active expense recurring rules.
+    public func subscriptionRadarSummary(
+        ledgerID: UUID,
+        hourlyRateMinor: Int64?,
+        standardDayMinutes: Int = 480,
+        referenceDate: Date = Date()
+    ) throws -> SubscriptionRadarSummary {
+        let expenseRules = try listRules(ledgerID: ledgerID, includeInactive: false, includeDeleted: false)
+            .filter { $0.kind == .expense }
+        let startOfToday = calendar.startOfDay(for: referenceDate)
+        let end7DaysExclusive = calendar.date(byAdding: .day, value: 8, to: startOfToday) ?? referenceDate
+        let end7DaysMs = Self.timestampMs(from: end7DaysExclusive)
+
+        var annualizedTotal: Decimal = 0
+        var renewingWithin7 = 0
+
+        for rule in expenseRules {
+            let interval = Decimal(max(1, rule.intervalCount))
+            let amount = Decimal(rule.amountMinor)
+            let yearlyForRule: Decimal
+            switch rule.frequency {
+            case .daily:
+                yearlyForRule = amount * Decimal(365) / interval
+            case .weekly:
+                yearlyForRule = amount * Decimal(52) / interval
+            case .monthly:
+                yearlyForRule = amount * Decimal(12) / interval
+            case .yearly:
+                yearlyForRule = amount / interval
+            }
+            annualizedTotal += yearlyForRule
+            if rule.nextDueAt < end7DaysMs {
+                renewingWithin7 += 1
+            }
+        }
+
+        var roundedAnnual = Decimal()
+        NSDecimalRound(&roundedAnnual, &annualizedTotal, 0, .plain)
+        let annualizedMinor = NSDecimalNumber(decimal: roundedAnnual).int64Value
+
+        var monthlyRaw = Decimal(annualizedMinor) / Decimal(12)
+        var roundedMonthly = Decimal()
+        NSDecimalRound(&roundedMonthly, &monthlyRaw, 0, .plain)
+        let monthlyEquivalentMinor = NSDecimalNumber(decimal: roundedMonthly).int64Value
+
+        let annualizedWorkDays: Decimal?
+        if let hourly = hourlyRateMinor, hourly > 0, annualizedMinor > 0 {
+            let hoursPerDay = Decimal(max(60, standardDayMinutes)) / Decimal(60)
+            let dailyPay = Decimal(hourly) * hoursPerDay
+            if dailyPay > 0 {
+                var daysRaw = Decimal(annualizedMinor) / dailyPay
+                var daysRounded = Decimal()
+                NSDecimalRound(&daysRounded, &daysRaw, 1, .plain)
+                annualizedWorkDays = daysRounded
+            } else {
+                annualizedWorkDays = nil
+            }
+        } else {
+            annualizedWorkDays = nil
+        }
+
+        return SubscriptionRadarSummary(
+            activeExpenseRuleCount: expenseRules.count,
+            monthlyEquivalentMinor: monthlyEquivalentMinor,
+            annualizedMinor: annualizedMinor,
+            annualizedWorkDays: annualizedWorkDays,
+            renewingWithin7DaysCount: renewingWithin7
+        )
+    }
+
     public func detectSubscriptionCandidates(
         ledgerID: UUID,
         referenceDate: Date = Date()

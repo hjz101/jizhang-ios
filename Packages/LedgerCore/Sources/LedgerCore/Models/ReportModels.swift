@@ -451,3 +451,22 @@ public struct NetWorthTrendPoint: Sendable, Equatable, Identifiable {
         self.totalLiabilitiesMinor = totalLiabilitiesMinor
     }
 }
+
+public struct NoSpendStreakSummary: Sendable, Equatable {
+    public let noSpendDaysCount: Int
+    public let elapsedDaysCount: Int
+    public let currentStreakDays: Int
+    public let longestStreakDays: Int
+
+    public init(
+        noSpendDaysCount: Int,
+        elapsedDaysCount: Int,
+        currentStreakDays: Int,
+        longestStreakDays: Int
+    ) {
+        self.noSpendDaysCount = noSpendDaysCount
+        self.elapsedDaysCount = elapsedDaysCount
+        self.currentStreakDays = currentStreakDays
+        self.longestStreakDays = longestStreakDays
+    }
+}

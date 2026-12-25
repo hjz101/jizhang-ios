@@ -20,14 +20,16 @@ public enum DatabaseManagerError: Error, Sendable, Equatable {
 
 public final class DatabaseManager: Sendable {
     public let writer: any DatabaseWriter
+    public let databaseURL: URL?
 
     public var reader: any DatabaseReader { writer }
 
     private static let maxPreMigrationSnapshots = 5
     private static let preMigrationPrefix = "pre-migration-"
 
-    private init(writer: any DatabaseWriter) {
+    private init(writer: any DatabaseWriter, databaseURL: URL? = nil) {
         self.writer = writer
+        self.databaseURL = databaseURL
     }
 
     public init(path: String, backupsDirectory: URL?) throws {
@@ -58,6 +60,7 @@ public final class DatabaseManager: Sendable {
 
         try migrator.migrate(pool)
         self.writer = pool
+        self.databaseURL = dbURL
     }
 
     public static func inMemory() throws -> DatabaseManager {
@@ -915,6 +918,76 @@ public final class DatabaseManager: Sendable {
 
                 CREATE INDEX idx_cooling_wishlist_ledger_status
                     ON cooling_wishlist_items(ledger_id, status, unlock_at);
+                """)
+        }
+
+        // Phase 7: Auto-rules spend_intent, original FX columns on transactions, and strictly local-only
+        // saving_goals, saving_goal_contributions, transaction_attachments, exchange_rates tables.
+        migrator.registerMigration("v8_power_features") { db in
+            try db.execute(sql: """
+                ALTER TABLE merchant_category_rules
+                ADD COLUMN default_spend_intent TEXT NULL
+                CHECK (
+                    default_spend_intent IS NULL
+                    OR default_spend_intent IN ('essential', 'joy', 'impulse', 'social')
+                );
+
+                ALTER TABLE transactions
+                ADD COLUMN original_amount_minor INTEGER NULL
+                CHECK (original_amount_minor IS NULL OR original_amount_minor > 0);
+
+                ALTER TABLE transactions
+                ADD COLUMN original_currency_code TEXT NULL;
+
+                CREATE TABLE saving_goals (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    title TEXT NOT NULL,
+                    target_minor INTEGER NOT NULL CHECK (target_minor > 0),
+                    saved_minor INTEGER NOT NULL DEFAULT 0 CHECK (saved_minor >= 0),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    icon TEXT NOT NULL DEFAULT 'banknote.fill',
+                    color_token TEXT NOT NULL DEFAULT 'teal',
+                    deadline_at INTEGER NULL,
+                    is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_saving_goals_ledger_archived
+                    ON saving_goals(ledger_id, is_archived, created_at);
+
+                CREATE TABLE saving_goal_contributions (
+                    id TEXT PRIMARY KEY,
+                    goal_id TEXT NOT NULL REFERENCES saving_goals(id) ON DELETE CASCADE,
+                    amount_minor INTEGER NOT NULL CHECK (amount_minor != 0),
+                    source_wishlist_item_id TEXT NULL REFERENCES cooling_wishlist_items(id),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_saving_goal_contributions_goal
+                    ON saving_goal_contributions(goal_id, created_at);
+
+                CREATE TABLE transaction_attachments (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    transaction_id TEXT NOT NULL REFERENCES transactions(id),
+                    file_name TEXT NOT NULL,
+                    mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+                    byte_size INTEGER NOT NULL DEFAULT 0 CHECK (byte_size >= 0),
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_transaction_attachments_tx
+                    ON transaction_attachments(transaction_id, created_at);
+
+                CREATE TABLE exchange_rates (
+                    currency_code TEXT PRIMARY KEY,
+                    rate_to_base_micros INTEGER NOT NULL CHECK (rate_to_base_micros > 0),
+                    updated_at INTEGER NOT NULL
+                );
                 """)
         }
 

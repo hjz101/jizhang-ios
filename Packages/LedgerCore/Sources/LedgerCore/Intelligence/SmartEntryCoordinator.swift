@@ -102,12 +102,16 @@ public struct SmartEntryCoordinator: Sendable {
             if let ruleMatch = MerchantRuleRepository.match(
                 rules: snapshot.rules,
                 activeCategoryIDs: snapshot.activeCategoryIDs,
-                activeAccountIDs: [],
+                activeAccountIDs: snapshot.activeAccountIDs,
                 merchant: draft.merchant,
                 itemDescription: draft.note ?? "",
                 allowedCategoryIDs: allowedIDs
             ) {
                 copy.matchedCategoryID = ruleMatch.categoryID
+                copy.matchedAccountID = ruleMatch.defaultAccountID
+                if draft.kind == .expense {
+                    copy.matchedSpendIntent = ruleMatch.defaultSpendIntent
+                }
                 return copy
             }
 
@@ -125,6 +129,7 @@ public struct SmartEntryCoordinator: Sendable {
     private struct CategoryMatchingSnapshot {
         let categories: [LedgerCore.Category]
         let activeCategoryIDs: Set<UUID>
+        let activeAccountIDs: Set<UUID>
         let rules: [MerchantCategoryRule]
     }
 
@@ -134,10 +139,22 @@ public struct SmartEntryCoordinator: Sendable {
                 .filter(Column("ledger_id") == ledgerID.uuidString && Column("deleted_at") == nil)
                 .order(Column("sort_order").asc, Column("id").asc)
                 .fetchAll(db)
+            let activeAccountIDs = Set(
+                try Account
+                    .filter(
+                        Column("ledger_id") == ledgerID.uuidString
+                            && Column("deleted_at") == nil
+                            && Column("is_archived") == 0
+                            && Column("account_type") != AccountType.receivable.rawValue
+                    )
+                    .fetchAll(db)
+                    .map(\.id)
+            )
             let rules = try MerchantRuleRepository.fetchOrderedRules(in: db, ledgerID: ledgerID)
             return CategoryMatchingSnapshot(
                 categories: categories,
                 activeCategoryIDs: Set(categories.map(\.id)),
+                activeAccountIDs: activeAccountIDs,
                 rules: rules
             )
         }

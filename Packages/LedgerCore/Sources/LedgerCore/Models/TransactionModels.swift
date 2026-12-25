@@ -44,6 +44,8 @@ public struct Transaction: Codable, FetchableRecord, PersistableRecord, Sendable
     public var adjustmentSubtype: AdjustmentSubtype?
     public var feeMinor: Int64
     public var currencyCode: String
+    public var originalAmountMinor: Int64?
+    public var originalCurrencyCode: String?
     public var occurredAt: Int64
     public var accountID: UUID
     public var counterpartyAccountID: UUID?
@@ -83,6 +85,8 @@ public struct Transaction: Codable, FetchableRecord, PersistableRecord, Sendable
         adjustmentSubtype: AdjustmentSubtype? = nil,
         feeMinor: Int64 = 0,
         currencyCode: String = "CNY",
+        originalAmountMinor: Int64? = nil,
+        originalCurrencyCode: String? = nil,
         occurredAt: Int64,
         accountID: UUID,
         counterpartyAccountID: UUID? = nil,
@@ -121,6 +125,8 @@ public struct Transaction: Codable, FetchableRecord, PersistableRecord, Sendable
         self.adjustmentSubtype = adjustmentSubtype
         self.feeMinor = feeMinor
         self.currencyCode = currencyCode
+        self.originalAmountMinor = originalAmountMinor
+        self.originalCurrencyCode = originalCurrencyCode
         self.occurredAt = occurredAt
         self.accountID = accountID
         self.counterpartyAccountID = counterpartyAccountID
@@ -161,6 +167,8 @@ public struct Transaction: Codable, FetchableRecord, PersistableRecord, Sendable
         case adjustmentSubtype = "adjustment_subtype"
         case feeMinor = "fee_minor"
         case currencyCode = "currency_code"
+        case originalAmountMinor = "original_amount_minor"
+        case originalCurrencyCode = "original_currency_code"
         case occurredAt = "occurred_at"
         case accountID = "account_id"
         case counterpartyAccountID = "counterparty_account_id"
@@ -439,6 +447,8 @@ public struct CreateExpenseInput: Sendable, Equatable {
     public let merchant: String?
     public let note: String?
     public let spendIntent: SpendIntent?
+    public let originalAmountMinor: Int64?
+    public let originalCurrencyCode: String?
     public let tagsJSON: String?
     public let actorID: UUID
 
@@ -453,6 +463,8 @@ public struct CreateExpenseInput: Sendable, Equatable {
         merchant: String? = nil,
         note: String? = nil,
         spendIntent: SpendIntent? = nil,
+        originalAmountMinor: Int64? = nil,
+        originalCurrencyCode: String? = nil,
         tagsJSON: String? = nil,
         actorID: UUID
     ) {
@@ -466,6 +478,8 @@ public struct CreateExpenseInput: Sendable, Equatable {
         self.merchant = merchant
         self.note = note
         self.spendIntent = spendIntent
+        self.originalAmountMinor = originalAmountMinor
+        self.originalCurrencyCode = originalCurrencyCode
         self.tagsJSON = tagsJSON
         self.actorID = actorID
     }
@@ -479,6 +493,8 @@ public struct CreateIncomeInput: Sendable, Equatable {
     public let occurredAtMs: Int64
     public let merchant: String?
     public let note: String?
+    public let originalAmountMinor: Int64?
+    public let originalCurrencyCode: String?
     public let tagsJSON: String?
     public let actorID: UUID
 
@@ -490,6 +506,8 @@ public struct CreateIncomeInput: Sendable, Equatable {
         occurredAtMs: Int64,
         merchant: String? = nil,
         note: String? = nil,
+        originalAmountMinor: Int64? = nil,
+        originalCurrencyCode: String? = nil,
         tagsJSON: String? = nil,
         actorID: UUID
     ) {
@@ -500,6 +518,8 @@ public struct CreateIncomeInput: Sendable, Equatable {
         self.occurredAtMs = occurredAtMs
         self.merchant = merchant
         self.note = note
+        self.originalAmountMinor = originalAmountMinor
+        self.originalCurrencyCode = originalCurrencyCode
         self.tagsJSON = tagsJSON
         self.actorID = actorID
     }
@@ -616,6 +636,8 @@ public struct UpdateTransactionInput: Sendable, Equatable {
     public let merchant: String?
     public let note: String?
     public let spendIntent: SpendIntent?
+    public let originalAmountMinor: Int64?
+    public let originalCurrencyCode: String?
     public let reimbursableMinor: Int64
     public let splits: [SplitInput]
     public let allowOverRefund: Bool
@@ -632,6 +654,8 @@ public struct UpdateTransactionInput: Sendable, Equatable {
         merchant: String? = nil,
         note: String? = nil,
         spendIntent: SpendIntent? = nil,
+        originalAmountMinor: Int64? = nil,
+        originalCurrencyCode: String? = nil,
         reimbursableMinor: Int64 = 0,
         splits: [SplitInput] = [],
         allowOverRefund: Bool = false,
@@ -647,6 +671,8 @@ public struct UpdateTransactionInput: Sendable, Equatable {
         self.merchant = merchant
         self.note = note
         self.spendIntent = spendIntent
+        self.originalAmountMinor = originalAmountMinor
+        self.originalCurrencyCode = originalCurrencyCode
         self.reimbursableMinor = reimbursableMinor
         self.splits = splits
         self.allowOverRefund = allowOverRefund

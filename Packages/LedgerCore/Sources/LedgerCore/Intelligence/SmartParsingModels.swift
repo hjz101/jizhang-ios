@@ -16,6 +16,8 @@ public struct ParsedEntryDraft: Codable, Sendable, Equatable, Identifiable {
     public var merchant: String
     public var categoryHint: String?
     public var matchedCategoryID: UUID?
+    public var matchedAccountID: UUID?
+    public var matchedSpendIntent: SpendIntent?
     public var note: String?
     public var occurredAtMs: Int64
     public var confidence: Int
@@ -28,6 +30,8 @@ public struct ParsedEntryDraft: Codable, Sendable, Equatable, Identifiable {
         merchant: String,
         categoryHint: String? = nil,
         matchedCategoryID: UUID? = nil,
+        matchedAccountID: UUID? = nil,
+        matchedSpendIntent: SpendIntent? = nil,
         note: String? = nil,
         occurredAtMs: Int64,
         confidence: Int,
@@ -39,6 +43,8 @@ public struct ParsedEntryDraft: Codable, Sendable, Equatable, Identifiable {
         self.merchant = merchant
         self.categoryHint = categoryHint
         self.matchedCategoryID = matchedCategoryID
+        self.matchedAccountID = matchedAccountID
+        self.matchedSpendIntent = matchedSpendIntent
         self.note = note
         self.occurredAtMs = occurredAtMs
         self.confidence = confidence

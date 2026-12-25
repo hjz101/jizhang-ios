@@ -130,6 +130,10 @@ public struct SnapshotExportPayload: Codable, Sendable, Equatable {
     public let workLogs: [WorkLog]?
     public let spendReflections: [SpendReflection]?
     public let coolingWishlistItems: [CoolingWishlistItem]?
+    public let savingGoals: [SavingGoal]?
+    public let savingGoalContributions: [SavingGoalContribution]?
+    public let transactionAttachments: [TransactionAttachment]?
+    public let exchangeRates: [ExchangeRate]?
 
     private enum CodingKeys: String, CodingKey {
         case ledgers
@@ -147,6 +151,10 @@ public struct SnapshotExportPayload: Codable, Sendable, Equatable {
         case workLogs = "work_logs"
         case spendReflections = "spend_reflections"
         case coolingWishlistItems = "cooling_wishlist_items"
+        case savingGoals = "saving_goals"
+        case savingGoalContributions = "saving_goal_contributions"
+        case transactionAttachments = "transaction_attachments"
+        case exchangeRates = "exchange_rates"
     }
 }
 
@@ -177,6 +185,7 @@ public enum BackupService {
     private static let sqliteFileName = "database.sqlite"
     private static let jsonFileName = "export.json"
     private static let manifestFileName = "manifest.json"
+    private static let attachmentsFolderName = "Attachments"
     private static let preRestorePrefix = "pre-restore-"
     private static let hashChunkSize = 64 * 1024
     private static let utf8BOM: [UInt8] = [0xEF, 0xBB, 0xBF]
@@ -230,7 +239,11 @@ public enum BackupService {
                     workProfiles: WorkProfile.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
                     workLogs: WorkLog.order(Column("work_date").asc, Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
                     spendReflections: SpendReflection.order(Column("due_at").asc, Column("id").asc).fetchAll(rawDB),
-                    coolingWishlistItems: CoolingWishlistItem.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB)
+                    coolingWishlistItems: CoolingWishlistItem.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
+                    savingGoals: SavingGoal.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
+                    savingGoalContributions: SavingGoalContribution.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
+                    transactionAttachments: TransactionAttachment.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
+                    exchangeRates: ExchangeRate.order(Column("currency_code").asc).fetchAll(rawDB)
                 )
                 let schemaVersion = try fetchAppSchemaVersion(in: rawDB)
                 let ledgerCount = try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM ledgers WHERE deleted_at IS NULL") ?? 0
@@ -254,6 +267,13 @@ public enum BackupService {
                 jsonSHA256: jsonSHA256
             )
             try prettySortedJSONData(for: manifest).write(to: manifestURL, options: .atomic)
+
+            // Bundle local transaction attachments alongside SQLite when present.
+            if let liveAttachmentsDir = db.databaseURL?.deletingLastPathComponent().appendingPathComponent(attachmentsFolderName, isDirectory: true),
+               fm.fileExists(atPath: liveAttachmentsDir.path) {
+                let bundledAttachmentsDir = stagingURL.appendingPathComponent(attachmentsFolderName, isDirectory: true)
+                try fm.copyItem(at: liveAttachmentsDir, to: bundledAttachmentsDir)
+            }
 
             let timestamp = timestampString(Date())
             let shortID = String(UUID().uuidString.prefix(8))
@@ -360,6 +380,16 @@ public enum BackupService {
             }
             // Clear stale sidecars from the replaced live DB so reopening never replays old WAL frames.
             try DatabaseManager.removeSQLiteSidecars(for: liveDatabaseURL, fileManager: fm)
+
+            // Restore bundled transaction attachments when present in the backup package.
+            let bundledAttachmentsDir = bundleURL.appendingPathComponent(attachmentsFolderName, isDirectory: true)
+            let liveAttachmentsDir = liveParentDir.appendingPathComponent(attachmentsFolderName, isDirectory: true)
+            if fm.fileExists(atPath: bundledAttachmentsDir.path) {
+                if fm.fileExists(atPath: liveAttachmentsDir.path) {
+                    try fm.removeItem(at: liveAttachmentsDir)
+                }
+                try fm.copyItem(at: bundledAttachmentsDir, to: liveAttachmentsDir)
+            }
             return manifest
         } catch let error as BackupError {
             throw error

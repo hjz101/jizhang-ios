@@ -142,8 +142,13 @@ private func makeRawStoreZip(
         "v4_recurring_anchor_day",
         "v5_work_hours_ledger",
         "v6_intent_tags_and_regret_reviews",
-        "v7_cooling_wishlist"
+        "v7_cooling_wishlist",
+        "v8_power_features"
     ])
+    #expect(upgradedInfo.tables.contains("saving_goals"))
+    #expect(upgradedInfo.tables.contains("saving_goal_contributions"))
+    #expect(upgradedInfo.tables.contains("transaction_attachments"))
+    #expect(upgradedInfo.tables.contains("exchange_rates"))
     #expect(upgradedInfo.tables.contains("cooling_wishlist_items"))
     #expect(upgradedInfo.tables.contains("spend_reflections"))
     #expect(upgradedInfo.indexes.contains("idx_spend_reflections_tx_unique"))
