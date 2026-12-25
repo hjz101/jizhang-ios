@@ -5,12 +5,27 @@ struct SpendReflectionView: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
 
+    private enum ReviewScope: String, CaseIterable, Identifiable {
+        case allTime
+        case currentMonth
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .allTime: "全部历史"
+            case .currentMonth: "本月"
+            }
+        }
+    }
+
+    @State private var scope: ReviewScope = .allTime
     @State private var activeLedger: Ledger?
     @State private var dueItems: [PendingReflectionItem] = []
     @State private var upcomingCount: Int = 0
     @State private var summary: SpendReflectionSummary = SpendReflectionSummary()
     @State private var lifeRate: LifeHoursReferenceRate?
     @State private var noteDrafts: [UUID: String] = [:]
+    @State private var verdictHapticTrigger: Int = 0
     @State private var errorMessage: String?
 
     private var currencyCode: String {
@@ -33,6 +48,8 @@ struct SpendReflectionView: View {
 
                     dueDeckCard
 
+                    scopePickerBar
+
                     overviewAndImpulseCard
 
                     if !summary.regretStatsByIntent.isEmpty {
@@ -50,8 +67,41 @@ struct SpendReflectionView: View {
         }
         .navigationTitle("7 天消费回访")
         .navigationBarTitleDisplayMode(.large)
-        .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)") {
+        .sensoryFeedback(.impact(flexibility: .soft), trigger: verdictHapticTrigger)
+        .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)-\(scope.rawValue)") {
             loadData()
+        }
+    }
+
+    private var scopePickerBar: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                ForEach(ReviewScope.allCases) { item in
+                    let isSelected = scope == item
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            scope = item
+                        }
+                    } label: {
+                        Text(item.label)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .white : .primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 34)
+                            .background(
+                                Capsule()
+                                    .fill(isSelected ? accent.opacity(0.92) : .clear)
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(
+                        isSelected ? .regular.tint(accent).interactive() : .regular.interactive(),
+                        in: .capsule
+                    )
+                }
+            }
         }
     }
 
@@ -410,6 +460,7 @@ struct SpendReflectionView: View {
                 verdict: verdict,
                 note: noteDrafts[item.transactionID]
             )
+            verdictHapticTrigger &+= 1
             noteDrafts[item.transactionID] = nil
             environment.notifyMutation()
             loadData()
@@ -443,11 +494,15 @@ struct SpendReflectionView: View {
             guard let ledgerID = ledger?.id else { return }
 
             let now = Date()
+            let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now)
             dueItems = try environment.spendReflectionRepository.listDueReflections(ledgerID: ledgerID)
             upcomingCount = try environment.spendReflectionRepository.listUpcomingReflections(ledgerID: ledgerID, limit: 50).count
-            summary = try environment.spendReflectionRepository.summary(ledgerID: ledgerID)
+            summary = try environment.spendReflectionRepository.summary(
+                ledgerID: ledgerID,
+                year: scope == .currentMonth ? comps.year : nil,
+                month: scope == .currentMonth ? comps.month : nil
+            )
 
-            let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now)
             if let year = comps.year, let month = comps.month {
                 let dashboard = try? environment.lifeHoursService.computeDashboard(
                     ledgerID: ledgerID,

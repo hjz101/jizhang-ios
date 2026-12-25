@@ -555,7 +555,7 @@ struct AssetsTabView: View {
                 .liquidGlassTintedCard(tint: accent, padding: 14, cornerRadius: 22)
             } else {
                 HStack(spacing: 12) {
-                    Image(systemName: "clock.badge.plus")
+                    Image(systemName: "clock.fill")
                         .font(.title3)
                         .foregroundStyle(accent)
                         .frame(width: 38, height: 38)

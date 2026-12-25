@@ -9,6 +9,7 @@ struct TransactionDetailSheet: View {
     let detail: TransactionDetail
     let categoriesByID: [UUID: LedgerCore.Category]
     let accountsByID: [UUID: Account]
+    var lifeRate: LifeHoursReferenceRate? = nil
     let onRequestEdit: (TransactionDetail) -> Void
     let onRequestEditSalary: (UUID) -> Void
     let onRequestRefund: (TransactionDetail) -> Void
@@ -17,6 +18,8 @@ struct TransactionDetailSheet: View {
 
     @State private var isConfirmingDelete = false
     @State private var isConfirmingWriteOff = false
+    @State private var reflection: SpendReflection?
+    @State private var reflectionHapticTrigger: Int = 0
     @State private var errorMessage: String?
 
     private var tx: LedgerCore.Transaction { detail.transaction }
@@ -29,6 +32,10 @@ struct TransactionDetailSheet: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         heroCard
+
+                        if tx.kind == .expense {
+                            reflectionCard
+                        }
 
                         infoCard
 
@@ -86,7 +93,21 @@ struct TransactionDetailSheet: View {
             } message: {
                 Text("将剩余 \(Money.format(detail.pendingReimbursableMinor, currencyCode: tx.currencyCode)) 待报销金额计入个人支出。")
             }
+            .onAppear {
+                loadReflection()
+            }
+            .sensoryFeedback(.impact(flexibility: .soft), trigger: reflectionHapticTrigger)
         }
+    }
+
+    private var heroLifeHoursText: String? {
+        guard tx.kind == .expense, let rate = lifeRate else { return nil }
+        let netMinor = max(0, detail.netPaidMinor)
+        guard netMinor > 0,
+              let mins = LifeHoursFormatter.minutes(forAmountMinor: netMinor, hourlyRateMinor: rate.hourlyRateMinor) else {
+            return nil
+        }
+        return "折合工时 ≈ \(LifeHoursFormatter.format(minutes: mins, dailyStandardMinutes: rate.dailyStandardMinutes))"
     }
 
     private var heroCard: some View {
@@ -102,6 +123,20 @@ struct TransactionDetailSheet: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
 
+            if let lifeText = heroLifeHoursText {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock.fill")
+                        .font(.caption2)
+                    Text(lifeText)
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(Color.white.opacity(0.94))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(Color.white.opacity(0.20)))
+            }
+
             if detail.totalRefundedMinor > 0 {
                 Text("已退 \(Money.format(detail.totalRefundedMinor, currencyCode: tx.currencyCode)) · 净付 \(Money.format(detail.netPaidMinor, currencyCode: tx.currencyCode))")
                     .font(.caption.weight(.medium))
@@ -114,6 +149,121 @@ struct TransactionDetailSheet: View {
         }
         .frame(maxWidth: .infinity)
         .liquidGlassHeroCard(padding: 20, cornerRadius: 24)
+    }
+
+    private var reflectionCard: some View {
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let expenseColor = environment.themeAccent.expenseColor(for: colorScheme)
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let currentVerdict = reflection?.verdict
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("7 天消费复盘", systemImage: "arrow.uturn.left.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if let verdict = currentVerdict {
+                    Text("已评：\(verdict.displayName)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(verdict == .worthIt ? incomeColor : (verdict == .regret ? expenseColor : .secondary))
+                } else if let reflection, !reflection.isDismissed {
+                    Text("已加入回访提醒")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(accent)
+                }
+            }
+
+            HStack(spacing: 8) {
+                detailVerdictButton(title: "值回票价", systemImage: "hand.thumbsup.fill", verdict: .worthIt, tint: incomeColor, isSelected: currentVerdict == .worthIt)
+                detailVerdictButton(title: "一般", systemImage: "minus.circle", verdict: .neutral, tint: .secondary, isSelected: currentVerdict == .neutral)
+                detailVerdictButton(title: "后悔了", systemImage: "hand.thumbsdown.fill", verdict: .regret, tint: expenseColor, isSelected: currentVerdict == .regret)
+            }
+
+            if currentVerdict == nil && (reflection == nil || reflection?.isDismissed == true) {
+                Button {
+                    enqueueManualReflection()
+                } label: {
+                    Label("加入 7 天后提醒我复盘这笔消费", systemImage: "bell.badge")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            Capsule()
+                                .fill(accent.opacity(colorScheme == .dark ? 0.20 : 0.10))
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .cardContainerStyle(padding: 14, cornerRadius: 22)
+    }
+
+    private func detailVerdictButton(
+        title: String,
+        systemImage: String,
+        verdict: ReflectionVerdict,
+        tint: Color,
+        isSelected: Bool
+    ) -> some View {
+        Button {
+            submitVerdict(verdict)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.caption2.weight(.semibold))
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? .white : tint)
+            .frame(maxWidth: .infinity)
+            .frame(height: 34)
+            .background(
+                Capsule()
+                    .fill(isSelected ? tint : tint.opacity(colorScheme == .dark ? 0.20 : 0.11))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func loadReflection() {
+        guard tx.kind == .expense else { return }
+        reflection = try? environment.spendReflectionRepository.fetchReflection(transactionID: tx.id)
+    }
+
+    private func submitVerdict(_ verdict: ReflectionVerdict) {
+        do {
+            reflection = try environment.spendReflectionRepository.submitVerdict(
+                transactionID: tx.id,
+                verdict: verdict,
+                note: reflection?.note
+            )
+            reflectionHapticTrigger &+= 1
+            environment.notifyMutation()
+            onMutated()
+            let env = environment
+            Task {
+                await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)
+            }
+        } catch {
+            errorMessage = QuickEntrySheet.friendlyError(error)
+        }
+    }
+
+    private func enqueueManualReflection() {
+        do {
+            reflection = try environment.spendReflectionRepository.enqueueManual(transactionID: tx.id)
+            reflectionHapticTrigger &+= 1
+            environment.notifyMutation()
+            onMutated()
+            let env = environment
+            Task {
+                await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)
+            }
+        } catch {
+            errorMessage = QuickEntrySheet.friendlyError(error)
+        }
     }
 
     private var infoCard: some View {

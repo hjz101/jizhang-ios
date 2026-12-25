@@ -45,6 +45,8 @@ struct LedgerTabView: View {
     @State private var reflectionSummary: SpendReflectionSummary?
     @State private var dashboardCommentary: CompanionCommentary?
     @State private var showSavingsTargetSheet: Bool = false
+    @State private var showBudgetEditor: Bool = false
+    @State private var showWorkProfileEditor: Bool = false
     @State private var pendingInboxCount: Int = 0
     @State private var transactions: [TransactionDetail] = []
     @State private var categoriesByID: [UUID: LedgerCore.Category] = [:]
@@ -55,6 +57,7 @@ struct LedgerTabView: View {
     @State private var searchText: String = ""
     @State private var searchScope: SearchScope = .currentMonth
     @State private var filterKind: TransactionKind? = nil
+    @State private var filterSpendIntent: SpendIntent? = nil
     @State private var filterCategoryID: UUID? = nil
     @State private var filterAccountID: UUID? = nil
     @State private var showFilterRow: Bool = false
@@ -81,9 +84,19 @@ struct LedgerTabView: View {
         activeLedger?.currencyCode ?? "CNY"
     }
 
+    private var isSelectedCurrentMonth: Bool {
+        let now = Self.gregorianCalendar.dateComponents([.year, .month], from: Date())
+        return now.year == selectedYear && now.month == selectedMonth
+    }
+
+    private var selectedYearMonth: String {
+        String(format: "%04d-%02d", selectedYear, selectedMonth)
+    }
+
     private var hasFilterValues: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || filterKind != nil
+            || filterSpendIntent != nil
             || filterCategoryID != nil
             || filterAccountID != nil
     }
@@ -177,6 +190,7 @@ struct LedgerTabView: View {
                                     dashboard: cockpitDashboard,
                                     budgetPace: budgetPace,
                                     currencyCode: currencyCode,
+                                    isCurrentMonth: isSelectedCurrentMonth,
                                     canQuickCheckInWork: activeLedger?.kind == .personal && !activeWorkProfiles.isEmpty,
                                     hasUnloggedWorkToday: !unloggedWorkProfiles.isEmpty,
                                     onTapSavingsTarget: {
@@ -192,6 +206,12 @@ struct LedgerTabView: View {
                                             profiles: unloggedWorkProfiles.isEmpty ? activeWorkProfiles : unloggedWorkProfiles,
                                             workDate: WorkHoursFormat.todayWorkDate()
                                         )
+                                    },
+                                    onTapConfigureBudget: {
+                                        showBudgetEditor = true
+                                    },
+                                    onTapConfigureWorkProfile: {
+                                        showWorkProfileEditor = true
                                     }
                                 )
                             } else if let summary {
@@ -276,6 +296,7 @@ struct LedgerTabView: View {
                     detail: detail,
                     categoriesByID: categoriesByID,
                     accountsByID: accountsByID,
+                    lifeRate: cockpitDashboard?.lifeRate,
                     onRequestEdit: { target in
                         pendingQuickEntry = (Self.entryMode(for: target.transaction.kind), nil, nil, target)
                         inspectedDetail = nil
@@ -337,6 +358,25 @@ struct LedgerTabView: View {
                     loadData()
                 }
             }
+            .sheet(isPresented: $showBudgetEditor) {
+                BudgetEditorSheet(
+                    ledgerID: activeLedger?.id ?? environment.activeLedgerID,
+                    yearMonth: selectedYearMonth,
+                    currencyCode: currencyCode,
+                    existingBudget: budgetPace?.budget
+                ) {
+                    loadData()
+                }
+            }
+            .sheet(isPresented: $showWorkProfileEditor) {
+                WorkProfileEditorSheet(
+                    ledgerID: activeLedger?.id ?? environment.activeLedgerID,
+                    onSaved: { _ in
+                        refreshWorkLogReminder()
+                        loadData()
+                    }
+                )
+            }
             .alert(
                 "确认删除工资单",
                 isPresented: Binding(
@@ -377,9 +417,10 @@ struct LedgerTabView: View {
 
     private var queryTaskKey: String {
         let kindKey = filterKind?.rawValue ?? "all"
+        let intentKey = filterSpendIntent?.rawValue ?? "all"
         let catKey = filterCategoryID?.uuidString ?? "all"
         let accKey = filterAccountID?.uuidString ?? "all"
-        return "\(environment.activeLedgerID)-\(environment.refreshToken)-\(environment.monthlySavingsTargetMinor)-\(selectedYear)-\(selectedMonth)-\(searchScope.rawValue)-\(kindKey)-\(catKey)-\(accKey)-\(searchText)"
+        return "\(environment.activeLedgerID)-\(environment.refreshToken)-\(environment.monthlySavingsTargetMinor)-\(selectedYear)-\(selectedMonth)-\(searchScope.rawValue)-\(kindKey)-\(intentKey)-\(catKey)-\(accKey)-\(searchText)"
     }
 
     private var searchAndFilterCard: some View {
@@ -460,6 +501,27 @@ struct LedgerTabView: View {
                                     text: filterKind.map(Self.kindFilterLabel) ?? "类型",
                                     systemImage: "tag",
                                     isActive: filterKind != nil
+                                )
+                            }
+
+                            Menu {
+                                Button("全部意图") { filterSpendIntent = nil }
+                                ForEach(SpendIntent.allCases) { intent in
+                                    Button {
+                                        filterSpendIntent = intent
+                                    } label: {
+                                        if filterSpendIntent == intent {
+                                            Label(intent.displayName, systemImage: "checkmark")
+                                        } else {
+                                            Label(intent.displayName, systemImage: intent.systemImage)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                filterPillLabel(
+                                    text: filterSpendIntent?.displayName ?? "意图",
+                                    systemImage: "sparkles",
+                                    isActive: filterSpendIntent != nil
                                 )
                             }
 
@@ -912,6 +974,7 @@ struct LedgerTabView: View {
         searchText = ""
         searchScope = .currentMonth
         filterKind = nil
+        filterSpendIntent = nil
         filterCategoryID = nil
         filterAccountID = nil
     }
@@ -957,6 +1020,7 @@ struct LedgerTabView: View {
                 let filter = TransactionSearchFilter(
                     query: query.isEmpty ? nil : query,
                     kind: filterKind,
+                    spendIntent: filterSpendIntent,
                     categoryID: effectiveFilterCategoryID,
                     accountID: filterAccountID,
                     fromMs: searchScope == .currentMonth ? range.fromMs : nil,

@@ -101,6 +101,7 @@ struct QuickEntrySheet: View {
     @State private var pendingWriteOffItem: PendingReimbursementItem?
     @State private var errorMessage: String?
     @State private var statusBanner: String?
+    @State private var saveHapticTrigger: Int = 0
     @State private var isSaving: Bool = false
     @State private var didApplyInitialContext: Bool = false
     @State private var didLoadSalaryDefaults: Bool = false
@@ -437,6 +438,7 @@ struct QuickEntrySheet: View {
             .task(id: environment.refreshToken) {
                 loadContext()
             }
+            .sensoryFeedback(.success, trigger: saveHapticTrigger)
         }
     }
 
@@ -1615,6 +1617,12 @@ struct QuickEntrySheet: View {
                         )
                     )
                 }
+                if (try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: tx.id)) != nil {
+                    let env = environment
+                    Task {
+                        await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)
+                    }
+                }
 
             case .income:
                 guard let accountID = selectedAccountID else {
@@ -2042,6 +2050,7 @@ struct QuickEntrySheet: View {
     }
 
     private func finishMutation(dismissAfter: Bool, banner: String) {
+        saveHapticTrigger &+= 1
         environment.notifyMutation()
         onSaved?()
         if dismissAfter {

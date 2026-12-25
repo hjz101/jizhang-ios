@@ -8,6 +8,9 @@ struct RootTabView: View {
     @State private var quickEntryContext: QuickEntryLaunchContext?
     @State private var stagedImportContext: StagedImportContext?
     @State private var workLogLaunchContext: WorkLogLaunchContext?
+    @State private var showReflectionsSheet = false
+    @State private var showNaturalLanguageSheet = false
+    @State private var showPendingInboxSheet = false
     @State private var activeStagedImportURL: URL?
     @State private var didAutoLaunchQuickEntry = false
     @State private var showRecoveryBackupSheet = false
@@ -140,6 +143,33 @@ struct RootTabView: View {
                             .regular.tint(environment.themeAccent.swatchColor).interactive(),
                             in: .circle
                         )
+                        .contextMenu {
+                            Button {
+                                quickEntryContext = QuickEntryLaunchContext(mode: .expense)
+                            } label: {
+                                Label("手动记一笔", systemImage: "plus.circle")
+                            }
+                            Button {
+                                showNaturalLanguageSheet = true
+                            } label: {
+                                Label("自然语言一句记账", systemImage: "text.bubble")
+                            }
+                            Button {
+                                showPendingInboxSheet = true
+                            } label: {
+                                Label("待确认收件箱 / 截屏导入", systemImage: "tray.full")
+                            }
+                            Button {
+                                environment.pendingOpenWorkLogDate = WorkHoursFormat.todayWorkDate()
+                            } label: {
+                                Label("今日打卡工时", systemImage: "clock.fill")
+                            }
+                            Button {
+                                showReflectionsSheet = true
+                            } label: {
+                                Label("7 天消费回访", systemImage: "arrow.uturn.left.circle")
+                            }
+                        }
                     }
                     .padding(.trailing, 20)
                     .padding(.bottom, 18)
@@ -165,6 +195,7 @@ struct RootTabView: View {
             guard quickEntryContext == nil else { return }
             consumePendingStagedImport()
             presentPendingWorkLogIfReady()
+            presentPendingReflectionsIfReady()
         }) { context in
             QuickEntrySheet(
                 initialMode: context.mode,
@@ -181,6 +212,7 @@ struct RootTabView: View {
             }
             consumePendingStagedImport()
             presentPendingWorkLogIfReady()
+            presentPendingReflectionsIfReady()
         }) { context in
             NavigationStack {
                 BillImportCenterView(initialStagedFileURL: context.url)
@@ -197,6 +229,7 @@ struct RootTabView: View {
             guard workLogLaunchContext == nil else { return }
             consumePendingStagedImport()
             presentPendingWorkLogIfReady()
+            presentPendingReflectionsIfReady()
         }) { context in
             switch context {
             case .checkIn(let ledgerID, let profiles, let initialProfileID, let workDate, let existingLog):
@@ -220,13 +253,45 @@ struct RootTabView: View {
                 }
             }
         }
+        .sheet(isPresented: $showReflectionsSheet, onDismiss: {
+            consumePendingStagedImport()
+            presentPendingWorkLogIfReady()
+        }) {
+            NavigationStack {
+                SpendReflectionView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") {
+                                showReflectionsSheet = false
+                            }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: $showNaturalLanguageSheet) {
+            NaturalLanguageEntrySheet(onSaved: nil)
+        }
+        .sheet(isPresented: $showPendingInboxSheet) {
+            NavigationStack {
+                PendingInboxView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") {
+                                showPendingInboxSheet = false
+                            }
+                        }
+                    }
+            }
+        }
         .onAppear {
             consumePendingStagedImport()
             consumePendingOpenWorkLogDate()
+            consumePendingOpenReflections()
             presentPendingWorkLogIfReady()
+            presentPendingReflectionsIfReady()
             if !didAutoLaunchQuickEntry && environment.launchToQuickEntry {
                 didAutoLaunchQuickEntry = true
-                if stagedImportContext == nil && workLogLaunchContext == nil {
+                if stagedImportContext == nil && workLogLaunchContext == nil && !showReflectionsSheet {
                     quickEntryContext = QuickEntryLaunchContext(mode: .expense)
                 }
             }
@@ -237,6 +302,9 @@ struct RootTabView: View {
         .onChange(of: environment.pendingOpenWorkLogDate) { _, _ in
             presentPendingWorkLogIfReady()
         }
+        .onChange(of: environment.pendingOpenReflections) { _, _ in
+            presentPendingReflectionsIfReady()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .jiZhangOpenWorkLogRequested)) { notification in
             guard !environment.isDatabaseUnavailable else { return }
             let workDate = WorkNotificationScheduler.consumeStoredPendingOpenWorkLogDate()
@@ -246,6 +314,12 @@ struct RootTabView: View {
                 presentPendingWorkLogIfReady()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .jiZhangOpenReflectionsRequested)) { _ in
+            guard !environment.isDatabaseUnavailable else { return }
+            _ = WorkNotificationScheduler.consumeStoredPendingOpenReflections()
+            environment.pendingOpenReflections = true
+            presentPendingReflectionsIfReady()
+        }
     }
 
     private func consumePendingStagedImport() {
@@ -253,6 +327,7 @@ struct RootTabView: View {
               stagedImportContext == nil,
               quickEntryContext == nil,
               workLogLaunchContext == nil,
+              !showReflectionsSheet,
               let url = environment.consumeStagedImportURL() else {
             return
         }
@@ -265,6 +340,24 @@ struct RootTabView: View {
             return
         }
         environment.pendingOpenWorkLogDate = workDate
+    }
+
+    private func consumePendingOpenReflections() {
+        if WorkNotificationScheduler.consumeStoredPendingOpenReflections() {
+            environment.pendingOpenReflections = true
+        }
+    }
+
+    private func presentPendingReflectionsIfReady() {
+        guard !environment.isDatabaseUnavailable,
+              !showReflectionsSheet,
+              stagedImportContext == nil,
+              quickEntryContext == nil,
+              workLogLaunchContext == nil else {
+            return
+        }
+        guard environment.consumeOpenReflections() else { return }
+        showReflectionsSheet = true
     }
 
     private func presentPendingWorkLogIfReady() {

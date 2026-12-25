@@ -5,6 +5,7 @@ import UserNotifications
 
 extension Notification.Name {
     static let jiZhangOpenWorkLogRequested = Notification.Name("jizhang.app.openWorkLogRequested")
+    static let jiZhangOpenReflectionsRequested = Notification.Name("jizhang.app.openReflectionsRequested")
 }
 
 final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
@@ -16,6 +17,7 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
     static let normalActionIdentifier = "WORK_LOG_NORMAL"
     static let restActionIdentifier = "WORK_LOG_REST"
     static let pendingOpenWorkLogDateKey = "jizhang.app.pendingOpenWorkLogDate"
+    static let pendingOpenReflectionsKey = "jizhang.app.pendingOpenReflections"
 
     private let serialQueue = RescheduleSerialQueue()
     private let logger = Logger(subsystem: "com.local.jizhang", category: "WorkNotificationScheduler")
@@ -240,6 +242,16 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
         return isValidWorkDate(raw) ? raw : nil
     }
 
+    static func storePendingOpenReflections(userDefaults: UserDefaults = .standard) {
+        userDefaults.set(true, forKey: pendingOpenReflectionsKey)
+    }
+
+    static func consumeStoredPendingOpenReflections(userDefaults: UserDefaults = .standard) -> Bool {
+        guard userDefaults.bool(forKey: pendingOpenReflectionsKey) else { return false }
+        userDefaults.removeObject(forKey: pendingOpenReflectionsKey)
+        return true
+    }
+
     // MARK: - UNUserNotificationCenterDelegate
 
     func userNotificationCenter(
@@ -275,6 +287,16 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
         requestID: String,
         userInfoWorkDate: String?
     ) async {
+        if requestID.hasPrefix(Self.reflectionIdentifierPrefix) {
+            if actionID == UNNotificationDefaultActionIdentifier {
+                Self.storePendingOpenReflections()
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .jiZhangOpenReflectionsRequested, object: nil)
+                }
+            }
+            return
+        }
+
         guard categoryID == Self.categoryIdentifier || requestID.hasPrefix(Self.identifierPrefix) else {
             return
         }

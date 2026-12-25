@@ -134,6 +134,7 @@ final class AppEnvironment {
     var latestCompanionCommentary: CompanionCommentary?
     private(set) var pendingStagedImportURL: URL?
     var pendingOpenWorkLogDate: String?
+    var pendingOpenReflections: Bool = false
     private(set) var lastMutationAtMs: Int64 {
         didSet {
             userDefaults.set(lastMutationAtMs, forKey: Keys.lastMutationAtMs)
@@ -331,6 +332,12 @@ final class AppEnvironment {
         guard let date = pendingOpenWorkLogDate else { return nil }
         pendingOpenWorkLogDate = nil
         return date
+    }
+
+    func consumeOpenReflections() -> Bool {
+        guard pendingOpenReflections else { return false }
+        pendingOpenReflections = false
+        return true
     }
 
     func saveBYOKAPIKey(_ key: String) throws {

@@ -9,13 +9,34 @@ struct CockpitHeroCard: View {
     let dashboard: CockpitDashboardSummary
     let budgetPace: BudgetPace?
     let currencyCode: String
+    let isCurrentMonth: Bool
     let canQuickCheckInWork: Bool
     let hasUnloggedWorkToday: Bool
     let onTapSavingsTarget: () -> Void
     let onTapWorkCheckIn: () -> Void
+    let onTapConfigureBudget: () -> Void
+    let onTapConfigureWorkProfile: () -> Void
 
     private var safe: SafeToSpendSummary { dashboard.safeToSpend }
     private var rate: LifeHoursReferenceRate? { dashboard.lifeRate }
+
+    private var daysInMonth: Int {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let comps = DateComponents(year: safe.year, month: safe.month, day: 1)
+        if let date = cal.date(from: comps), let range = cal.range(of: .day, in: .month, for: date) {
+            return max(1, range.count)
+        }
+        return 30
+    }
+
+    private var historicalDailyAverageMinor: Int64 {
+        guard summary.netExpenseMinor > 0 else { return 0 }
+        var raw = Decimal(summary.netExpenseMinor) / Decimal(daysInMonth)
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &raw, 0, .plain)
+        return NSDecimalNumber(decimal: rounded).int64Value
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -41,9 +62,16 @@ struct CockpitHeroCard: View {
     }
 
     private var topHeaderRow: some View {
-        HStack(alignment: .center, spacing: 8) {
+        let titleText: String = {
+            if !isCurrentMonth {
+                return "当月日均消费"
+            }
+            return safe.status == .unconfigured ? "本月净支出" : "今天还能安心花"
+        }()
+
+        return HStack(alignment: .center, spacing: 8) {
             HStack(spacing: 6) {
-                Text(safe.status == .unconfigured ? "本月净支出" : "今天还能安心花")
+                Text(titleText)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.white.opacity(0.86))
 
@@ -58,11 +86,17 @@ struct CockpitHeroCard: View {
 
     private var statusBadgePill: some View {
         let (label, color): (String, Color) = {
+            if !isCurrentMonth {
+                if safe.isBreakevenReached {
+                    return ("当月已回本", Color(hex: 0x86EFAC))
+                }
+                return ("历史月复盘", Color.white.opacity(0.78))
+            }
             switch safe.status {
-            case .comfortable: ("安心", Color(hex: 0x86EFAC))
-            case .tight: ("需收紧", Color(hex: 0xFCD34D))
-            case .overspent: ("今日超支", Color(hex: 0xFCA5A5))
-            case .unconfigured: ("待配基准", Color.white.opacity(0.75))
+            case .comfortable: return ("安心", Color(hex: 0x86EFAC))
+            case .tight: return ("需收紧", Color(hex: 0xFCD34D))
+            case .overspent: return ("今日超支", Color(hex: 0xFCA5A5))
+            case .unconfigured: return ("待配基准", Color.white.opacity(0.75))
             }
         }()
 
@@ -108,21 +142,67 @@ struct CockpitHeroCard: View {
             )
         }
         .buttonStyle(.plain)
+        .sensoryFeedback(.selection, trigger: environment.displayInLifeHours)
         .accessibilityLabel(isLifeHours ? "切换为金额显示" : "切换为工时成本显示")
     }
 
     private var heroValueSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if safe.status == .unconfigured {
+        VStack(alignment: .leading, spacing: 6) {
+            if !isCurrentMonth {
+                heroAmountView(
+                    amountMinor: historicalDailyAverageMinor,
+                    isNegativeHighlight: false,
+                    prefix: ""
+                )
+
+                HStack(spacing: 8) {
+                    Text("\(safe.year)年\(safe.month)月共 \(daysInMonth) 天")
+                    Text("·")
+                    Text("净支出 \(Money.format(summary.netExpenseMinor, currencyCode: currencyCode))")
+                    if let savedMins = safe.savedLifeMinutesThisMonth, savedMins > 0 {
+                        Text("·")
+                        Text("留给自己 \(LifeHoursFormatter.formatCompact(minutes: savedMins, dailyStandardMinutes: rate?.dailyStandardMinutes ?? 480))")
+                    }
+                }
+                .font(.caption2.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(Color.white.opacity(0.84))
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+            } else if safe.status == .unconfigured {
                 heroAmountView(
                     amountMinor: summary.netExpenseMinor,
                     isNegativeHighlight: false,
                     prefix: ""
                 )
-                Text("在「资产 → 工时」或「洞察 → 预算」设置基准后，自动解锁每日安心可花额度")
+                Text("配好任意一项基准，立即解锁「今天还能安心花」与工时换算：")
                     .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.78))
-                    .lineLimit(2)
+                    .foregroundStyle(Color.white.opacity(0.82))
+
+                HStack(spacing: 8) {
+                    Button(action: onTapConfigureBudget) {
+                        Label("设月度预算", systemImage: "chart.bar.xaxis")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.white.opacity(0.24)))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.32), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: onTapConfigureWorkProfile) {
+                        Label("配工时薪资", systemImage: "clock.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.white.opacity(0.24)))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.32), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 2)
             } else {
                 let isOver = safe.todayRemainingMinor < 0
                 let absMinor = Int64(clamping: safe.todayRemainingMinor.magnitude)
@@ -257,7 +337,7 @@ struct CockpitHeroCard: View {
                 if canQuickCheckInWork {
                     Button(action: onTapWorkCheckIn) {
                         HStack(spacing: 3) {
-                            Image(systemName: hasUnloggedWorkToday ? "clock.badge.plus" : "clock.badge.checkmark")
+                            Image(systemName: hasUnloggedWorkToday ? "clock.badge.exclamationmark" : "clock.badge.checkmark")
                                 .font(.caption2.weight(.semibold))
                             Text(hasUnloggedWorkToday ? "今日打卡" : "记工时")
                                 .font(.caption2.weight(.semibold))
