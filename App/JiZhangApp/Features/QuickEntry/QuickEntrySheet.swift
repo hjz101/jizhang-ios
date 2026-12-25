@@ -61,6 +61,9 @@ struct QuickEntrySheet: View {
     @State private var selectedAccountID: UUID?
     @State private var toAccountID: UUID?
     @State private var selectedEntryCurrencyCode: String = "CNY"
+    @State private var selectedTags: [String] = []
+    @State private var newTagInput: String = ""
+    @State private var recentTags: [String] = []
     @State private var pendingAttachmentImages: [UIImage] = []
     @State private var pendingPhotoPickerItem: PhotosPickerItem?
 
@@ -142,6 +145,7 @@ struct QuickEntrySheet: View {
             _note = State(initialValue: tx.note ?? "")
             _merchant = State(initialValue: tx.merchant ?? "")
             _selectedSpendIntent = State(initialValue: tx.spendIntent)
+            _selectedTags = State(initialValue: tx.decodedTags)
             _selectedAccountID = State(initialValue: tx.accountID)
             _toAccountID = State(initialValue: tx.counterpartyAccountID)
             _selectedCategoryID = State(initialValue: tx.categoryID)
@@ -647,6 +651,8 @@ struct QuickEntrySheet: View {
                     textInputRow(label: "商户", icon: "storefront", placeholder: "可选", text: $merchant, focus: .merchant)
                     Divider().padding(.leading, 14)
                     textInputRow(label: "备注", icon: "note.text", placeholder: "可选", text: $note, focus: .note)
+                    Divider().padding(.leading, 14)
+                    tagsEditorRow
                     if editingDetail == nil {
                         Divider().padding(.leading, 14)
                         pendingAttachmentRow
@@ -1693,6 +1699,7 @@ struct QuickEntrySheet: View {
                             merchant: merchant.nonEmpty,
                             note: note.nonEmpty,
                             spendIntent: selectedSpendIntent,
+                            tagsJSON: TagCodec.encode(selectedTags),
                             reimbursableMinor: resolved.reimbursableMinor,
                             splits: resolved.splits,
                             actorID: environment.localUserID
@@ -1879,6 +1886,7 @@ struct QuickEntrySheet: View {
                     spendIntent: selectedSpendIntent,
                     originalAmountMinor: origMinor,
                     originalCurrencyCode: origCode,
+                    tagsJSON: TagCodec.encode(selectedTags),
                     actorID: environment.localUserID
                 )
             )
@@ -1956,6 +1964,7 @@ struct QuickEntrySheet: View {
                     note: note.nonEmpty,
                     originalAmountMinor: origMinor,
                     originalCurrencyCode: origCode,
+                    tagsJSON: TagCodec.encode(selectedTags),
                     actorID: environment.localUserID
                 )
             )
@@ -1998,6 +2007,94 @@ struct QuickEntrySheet: View {
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 46)
+    }
+
+    private var tagsEditorRow: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label("标签", systemImage: "number")
+                    .foregroundStyle(.primary)
+                TextField("如：日本游 / 装修 / 出差", text: $newTagInput)
+                    .multilineTextAlignment(.trailing)
+                    .submitLabel(.done)
+                    .onSubmit { addTagFromInput() }
+                if !newTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button("添加") { addTagFromInput() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accent)
+                        .buttonStyle(.plain)
+                }
+            }
+
+            if !selectedTags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(selectedTags, id: \.self) { tag in
+                            HStack(spacing: 4) {
+                                Text("#\(tag)")
+                                    .font(.caption2.weight(.semibold))
+                                Button {
+                                    selectedTags.removeAll { $0 == tag }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption2)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .foregroundStyle(.teal)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.teal.opacity(0.14)))
+                        }
+                    }
+                }
+            }
+
+            let suggestions = recentTags.filter { candidate in
+                !selectedTags.contains(where: { $0.caseInsensitiveCompare(candidate) == .orderedSame })
+            }
+            if !suggestions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(suggestions.prefix(8), id: \.self) { tag in
+                            Button {
+                                appendNormalizedTag(tag)
+                            } label: {
+                                Text("+#\(tag)")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.05)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .onAppear {
+            if recentTags.isEmpty, let ledgerID = activeLedger?.id ?? Optional(environment.activeLedgerID) {
+                recentTags = (try? environment.transactionRepository.distinctTags(ledgerID: ledgerID)) ?? []
+            }
+        }
+    }
+
+    private func addTagFromInput() {
+        appendNormalizedTag(newTagInput)
+        newTagInput = ""
+    }
+
+    private func appendNormalizedTag(_ raw: String) {
+        guard let normalized = TagCodec.normalize(raw) else { return }
+        guard selectedTags.count < TagCodec.maxTagsPerTransaction,
+              !selectedTags.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) else {
+            return
+        }
+        selectedTags.append(normalized)
     }
 
     private var pendingAttachmentRow: some View {

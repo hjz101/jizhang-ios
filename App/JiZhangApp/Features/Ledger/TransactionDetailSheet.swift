@@ -557,6 +557,24 @@ struct TransactionDetailSheet: View {
                 Divider().opacity(0.45)
             }
 
+            if !tx.decodedTags.isEmpty {
+                HStack(spacing: 6) {
+                    Text("标签")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    ForEach(tx.decodedTags, id: \.self) { tag in
+                        Text("#\(tag)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.teal)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.teal.opacity(0.14)))
+                    }
+                }
+                Divider().opacity(0.45)
+            }
+
             if attachments.isEmpty {
                 Text("可附加最多 3 张购物小票或发票照片，仅存在本机并随备份包导出。")
                     .font(.caption)

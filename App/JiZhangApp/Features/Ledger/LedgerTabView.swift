@@ -71,6 +71,14 @@ struct LedgerTabView: View {
     @State private var pendingSalaryDeleteDetail: TransactionDetail?
     @State private var detectedClipboardEntry: DetectedClipboardEntry?
     @State private var clipboardEditText: String?
+    @State private var isBatchSelecting: Bool = false
+    @State private var selectedBatchIDs: Set<UUID> = []
+    @State private var showBatchCategoryPicker: Bool = false
+    @State private var showBatchIntentPicker: Bool = false
+    @State private var showBatchTagPrompt: Bool = false
+    @State private var batchTagInput: String = ""
+    @State private var isConfirmingBatchDelete: Bool = false
+    @State private var batchStatusMessage: String?
     @State private var errorMessage: String?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -164,175 +172,36 @@ struct LedgerTabView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                LiquidGlassBackground()
-
-                ScrollView {
-                    LazyVStack(spacing: 14) {
-                        LiquidGlassMonthSwitcher(year: selectedYear, month: selectedMonth) { delta in
-                            shiftMonth(by: delta)
-                        }
-
-                        searchAndFilterCard
-
-                        if let autoPostSummary = environment.latestAutoPostSummary {
-                            HStack(spacing: 10) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(environment.themeAccent.incomeColor(for: colorScheme))
-                                Text(autoPostSummary)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Button {
-                                    environment.latestAutoPostSummary = nil
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .liquidGlassTintedCard(
-                                tint: environment.themeAccent.incomeColor(for: colorScheme),
-                                padding: 12,
-                                cornerRadius: 18
-                            )
-                        }
-
-                        if let clipEntry = detectedClipboardEntry {
-                            clipboardBanner(clipEntry)
-                        }
-
-                        if pendingInboxCount > 0 {
-                            pendingInboxBanner
-                        }
-
-                        if !dueRecurringBills.isEmpty {
-                            dueRecurringBillsBanner
-                        }
-
-                        if activeLedger?.kind == .personal,
-                           environment.workReminderEnabled,
-                           !unloggedWorkProfiles.isEmpty {
-                            workLogCheckInBanner
-                        }
-
-                        if isSearchActive {
-                            searchResultBadge
-                        } else {
-                            if let summary, let cockpitDashboard {
-                                CockpitHeroCard(
-                                    summary: summary,
-                                    dashboard: cockpitDashboard,
-                                    budgetPace: budgetPace,
-                                    currencyCode: currencyCode,
-                                    isCurrentMonth: isSelectedCurrentMonth,
-                                    canQuickCheckInWork: activeLedger?.kind == .personal && !activeWorkProfiles.isEmpty,
-                                    hasUnloggedWorkToday: !unloggedWorkProfiles.isEmpty,
-                                    onTapSavingsTarget: {
-                                        showSavingsTargetSheet = true
-                                    },
-                                    onTapWorkCheckIn: {
-                                        guard let ledgerID = activeLedger?.id ?? Optional(environment.activeLedgerID),
-                                              !activeWorkProfiles.isEmpty else {
-                                            return
-                                        }
-                                        workLogCheckInContext = WorkLogCheckInContext(
-                                            ledgerID: ledgerID,
-                                            profiles: unloggedWorkProfiles.isEmpty ? activeWorkProfiles : unloggedWorkProfiles,
-                                            workDate: WorkHoursFormat.todayWorkDate()
-                                        )
-                                    },
-                                    onTapConfigureBudget: {
-                                        showBudgetEditor = true
-                                    },
-                                    onTapConfigureWorkProfile: {
-                                        showWorkProfileEditor = true
+            ledgerMainContent
+                .navigationTitle(isBatchSelecting ? "已选 \(selectedBatchIDs.count) 笔" : (activeLedger?.name ?? "明细"))
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        HStack(spacing: 12) {
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    isBatchSelecting.toggle()
+                                    if !isBatchSelecting {
+                                        selectedBatchIDs.removeAll()
                                     }
-                                )
-                            } else if let summary {
-                                MonthlySummaryCard(
-                                    summary: summary,
-                                    budgetPace: budgetPace,
-                                    currencyCode: currencyCode
-                                )
-                            }
-
-                            if let reflectionSummary, reflectionSummary.pendingDueCount > 0 {
-                                dueReflectionBanner(count: reflectionSummary.pendingDueCount)
-                            }
-
-                            if let activeCommentary = environment.latestCompanionCommentary ?? dashboardCommentary {
-                                companionCard(activeCommentary)
-                            }
-
-                            if needsSalarySlip {
-                                salaryBanner
-                            }
-                        }
-
-                        if let errorMessage {
-                            Text(errorMessage)
-                                .font(.footnote)
-                                .foregroundStyle(.red)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
-                        }
-
-                        if dayGroups.isEmpty {
-                            if isSearchActive {
-                                VStack(spacing: 10) {
-                                    ContentUnavailableView(
-                                        "未找到匹配记录",
-                                        systemImage: "magnifyingglass",
-                                        description: Text("尝试调整筛选条件，或切换至「全部时间」查找。")
-                                    )
-                                    Button("重置筛选") {
-                                        resetFilters()
-                                    }
-                                    .font(.subheadline.weight(.semibold))
-                                    .buttonStyle(.bordered)
                                 }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .cardContainerStyle(padding: 12, cornerRadius: 24)
-                            } else {
-                                ContentUnavailableView(
-                                    "本月暂无记录",
-                                    systemImage: "tray",
-                                    description: Text("轻点右下角「+」开始记录第一笔收支。")
-                                )
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .cardContainerStyle(padding: 12, cornerRadius: 24)
+                            } label: {
+                                Image(systemName: isBatchSelecting ? "checkmark.circle.fill" : "checklist")
                             }
-                        } else {
-                            ForEach(dayGroups) { group in
-                                dayGroupCard(group)
+                            .accessibilityLabel(isBatchSelecting ? "退出批量多选" : "批量多选整理")
+
+                            Button {
+                                withAnimation(.snappy(duration: 0.18)) {
+                                    environment.isPrivacyMaskEnabled.toggle()
+                                }
+                            } label: {
+                                Image(systemName: environment.isPrivacyMaskEnabled ? "eye.slash.fill" : "eye.fill")
                             }
+                            .sensoryFeedback(.selection, trigger: environment.isPrivacyMaskEnabled)
+                            .accessibilityLabel(environment.isPrivacyMaskEnabled ? "显示金额" : "隐藏金额")
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 92)
                 }
-                .scrollDismissesKeyboard(.interactively)
-            }
-            .navigationTitle(activeLedger?.name ?? "明细")
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        withAnimation(.snappy(duration: 0.18)) {
-                            environment.isPrivacyMaskEnabled.toggle()
-                        }
-                    } label: {
-                        Image(systemName: environment.isPrivacyMaskEnabled ? "eye.slash.fill" : "eye.fill")
-                    }
-                    .sensoryFeedback(.selection, trigger: environment.isPrivacyMaskEnabled)
-                    .accessibilityLabel(environment.isPrivacyMaskEnabled ? "显示金额" : "隐藏金额")
-                }
-            }
-            .sheet(item: $inspectedDetail, onDismiss: {
+                .sheet(item: $inspectedDetail, onDismiss: {
                 if let request = pendingQuickEntry {
                     pendingQuickEntry = nil
                     onOpenQuickEntry(request.0, request.1, request.2, request.3)
@@ -725,16 +594,34 @@ struct LedgerTabView: View {
                 .opacity(0.6)
 
             ForEach(Array(group.items.enumerated()), id: \.element.id) { index, detail in
-                TransactionRowView(
-                    detail: detail,
-                    categoriesByID: categoriesByID,
-                    accountsByID: accountsByID,
-                    lifeRate: cockpitDashboard?.lifeRate,
-                    displayInLifeHours: environment.displayInLifeHours
-                )
+                HStack(spacing: 0) {
+                    if isBatchSelecting {
+                        let isChecked = selectedBatchIDs.contains(detail.id)
+                        Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isChecked ? environment.themeAccent.accentColor(for: colorScheme) : .secondary)
+                            .padding(.leading, 12)
+                    }
+
+                    TransactionRowView(
+                        detail: detail,
+                        categoriesByID: categoriesByID,
+                        accountsByID: accountsByID,
+                        lifeRate: cockpitDashboard?.lifeRate,
+                        displayInLifeHours: environment.displayInLifeHours
+                    )
+                }
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    inspectedDetail = detail
+                    if isBatchSelecting {
+                        if selectedBatchIDs.contains(detail.id) {
+                            selectedBatchIDs.remove(detail.id)
+                        } else {
+                            selectedBatchIDs.insert(detail.id)
+                        }
+                    } else {
+                        inspectedDetail = detail
+                    }
                 }
                 .contextMenu {
                     if detail.transaction.kind == .salaryCredit {
@@ -1072,6 +959,309 @@ struct LedgerTabView: View {
             toMs: nil
         ))?.first(where: { $0.id == targetID }) {
             inspectedDetail = fetched
+        }
+    }
+
+    private var ledgerMainContent: some View {
+        ZStack {
+            LiquidGlassBackground()
+
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    LiquidGlassMonthSwitcher(year: selectedYear, month: selectedMonth) { delta in
+                        shiftMonth(by: delta)
+                    }
+
+                    searchAndFilterCard
+
+                    if let autoPostSummary = environment.latestAutoPostSummary {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(environment.themeAccent.incomeColor(for: colorScheme))
+                            Text(autoPostSummary)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Button {
+                                environment.latestAutoPostSummary = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .liquidGlassTintedCard(
+                            tint: environment.themeAccent.incomeColor(for: colorScheme),
+                            padding: 12,
+                            cornerRadius: 18
+                        )
+                    }
+
+                    if let clipEntry = detectedClipboardEntry {
+                        clipboardBanner(clipEntry)
+                    }
+
+                    if pendingInboxCount > 0 {
+                        pendingInboxBanner
+                    }
+
+                    if !dueRecurringBills.isEmpty {
+                        dueRecurringBillsBanner
+                    }
+
+                    if activeLedger?.kind == .personal,
+                       environment.workReminderEnabled,
+                       !unloggedWorkProfiles.isEmpty {
+                        workLogCheckInBanner
+                    }
+
+                    if isSearchActive {
+                        searchResultBadge
+                    } else {
+                        if let summary, let cockpitDashboard {
+                            CockpitHeroCard(
+                                summary: summary,
+                                dashboard: cockpitDashboard,
+                                budgetPace: budgetPace,
+                                currencyCode: currencyCode,
+                                isCurrentMonth: isSelectedCurrentMonth,
+                                canQuickCheckInWork: activeLedger?.kind == .personal && !activeWorkProfiles.isEmpty,
+                                hasUnloggedWorkToday: !unloggedWorkProfiles.isEmpty,
+                                onTapSavingsTarget: {
+                                    showSavingsTargetSheet = true
+                                },
+                                onTapWorkCheckIn: {
+                                    guard let ledgerID = activeLedger?.id ?? Optional(environment.activeLedgerID),
+                                          !activeWorkProfiles.isEmpty else {
+                                        return
+                                    }
+                                    workLogCheckInContext = WorkLogCheckInContext(
+                                        ledgerID: ledgerID,
+                                        profiles: unloggedWorkProfiles.isEmpty ? activeWorkProfiles : unloggedWorkProfiles,
+                                        workDate: WorkHoursFormat.todayWorkDate()
+                                    )
+                                },
+                                onTapConfigureBudget: {
+                                    showBudgetEditor = true
+                                },
+                                onTapConfigureWorkProfile: {
+                                    showWorkProfileEditor = true
+                                }
+                            )
+                        } else if let summary {
+                            MonthlySummaryCard(
+                                summary: summary,
+                                budgetPace: budgetPace,
+                                currencyCode: currencyCode
+                            )
+                        }
+
+                        if let reflectionSummary, reflectionSummary.pendingDueCount > 0 {
+                            dueReflectionBanner(count: reflectionSummary.pendingDueCount)
+                        }
+
+                        if let activeCommentary = environment.latestCompanionCommentary ?? dashboardCommentary {
+                            companionCard(activeCommentary)
+                        }
+
+                        if needsSalarySlip {
+                            salaryBanner
+                        }
+                    }
+
+                    if let batchStatusMessage {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(environment.themeAccent.incomeColor(for: colorScheme))
+                            Text(batchStatusMessage)
+                                .font(.caption.weight(.medium))
+                            Spacer()
+                            Button {
+                                self.batchStatusMessage = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .liquidGlassTintedCard(tint: environment.themeAccent.incomeColor(for: colorScheme), padding: 12, cornerRadius: 18)
+                    }
+
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
+                    }
+
+                    if dayGroups.isEmpty {
+                        if isSearchActive {
+                            VStack(spacing: 10) {
+                                ContentUnavailableView(
+                                    "未找到匹配记录",
+                                    systemImage: "magnifyingglass",
+                                    description: Text("尝试调整筛选条件，或切换至「全部时间」查找。")
+                                )
+                                Button("重置筛选") {
+                                    resetFilters()
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .buttonStyle(.bordered)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .cardContainerStyle(padding: 12, cornerRadius: 24)
+                        } else {
+                            ContentUnavailableView(
+                                "本月暂无记录",
+                                systemImage: "tray",
+                                description: Text("轻点右下角「+」开始记录第一笔收支。")
+                            )
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .cardContainerStyle(padding: 12, cornerRadius: 24)
+                        }
+                    } else {
+                        ForEach(dayGroups) { group in
+                            dayGroupCard(group)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 92)
+            }
+            .scrollDismissesKeyboard(.interactively)
+
+            if isBatchSelecting {
+                VStack {
+                    Spacer()
+                    batchActionBar
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 14)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .confirmationDialog("批量修改支出分类", isPresented: $showBatchCategoryPicker, titleVisibility: .visible) {
+            ForEach(categories.filter { $0.direction == .expense }) { cat in
+                Button(cat.name) {
+                    performBatchUpdate(categoryID: cat.id, spendIntent: nil, appendTag: nil)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("批量设置消费意图", isPresented: $showBatchIntentPicker, titleVisibility: .visible) {
+            ForEach(SpendIntent.allCases, id: \.self) { intent in
+                Button(intent.displayName) {
+                    performBatchUpdate(categoryID: nil, spendIntent: intent, appendTag: nil)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("批量追加 #标签", isPresented: $showBatchTagPrompt) {
+            TextField("如：出差 / 成都游", text: $batchTagInput)
+            Button("取消", role: .cancel) { batchTagInput = "" }
+            Button("应用") {
+                let tag = batchTagInput
+                batchTagInput = ""
+                performBatchUpdate(categoryID: nil, spendIntent: nil, appendTag: tag)
+            }
+        } message: {
+            Text("将为已选中的 \(selectedBatchIDs.count) 笔流水追加该标签。")
+        }
+        .alert("批量删除流水", isPresented: $isConfirmingBatchDelete) {
+            Button("取消", role: .cancel) {}
+            Button("确认删除", role: .destructive) {
+                performBatchDelete()
+            }
+        } message: {
+            Text("将删除选中的 \(selectedBatchIDs.count) 笔流水（已关联退款或报销的支出会自动跳过保护）。")
+        }
+    }
+
+    private var batchActionBar: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let hasSelection = !selectedBatchIDs.isEmpty
+
+        return HStack(spacing: 8) {
+            Button {
+                let allIDs = Set(transactions.map(\.id))
+                if selectedBatchIDs.count == allIDs.count {
+                    selectedBatchIDs.removeAll()
+                } else {
+                    selectedBatchIDs = allIDs
+                }
+            } label: {
+                Text(selectedBatchIDs.count == transactions.count && !transactions.isEmpty ? "全不选" : "全选")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent)
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            Button("改分类") { showBatchCategoryPicker = true }
+                .font(.caption.weight(.semibold))
+                .disabled(!hasSelection)
+
+            Button("意图") { showBatchIntentPicker = true }
+                .font(.caption.weight(.semibold))
+                .disabled(!hasSelection)
+
+            Button("#标签") { showBatchTagPrompt = true }
+                .font(.caption.weight(.semibold))
+                .disabled(!hasSelection)
+
+            Button("删除", role: .destructive) { isConfirmingBatchDelete = true }
+                .font(.caption.weight(.semibold))
+                .disabled(!hasSelection)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .cardContainerStyle(padding: 0, cornerRadius: 22)
+    }
+
+    private func performBatchUpdate(categoryID: UUID?, spendIntent: SpendIntent?, appendTag: String?) {
+        guard !selectedBatchIDs.isEmpty else { return }
+        do {
+            let count = try environment.transactionRepository.batchUpdate(
+                transactionIDs: Array(selectedBatchIDs),
+                ledgerID: environment.activeLedgerID,
+                categoryID: categoryID,
+                spendIntent: spendIntent,
+                appendTag: appendTag,
+                actorID: environment.localUserID
+            )
+            batchStatusMessage = "已批量更新 \(count) 笔流水"
+            isBatchSelecting = false
+            selectedBatchIDs.removeAll()
+            environment.notifyMutation()
+            loadData()
+        } catch {
+            errorMessage = friendlyAppError(error)
+        }
+    }
+
+    private func performBatchDelete() {
+        guard !selectedBatchIDs.isEmpty else { return }
+        do {
+            let res = try environment.transactionRepository.batchSoftDelete(
+                transactionIDs: Array(selectedBatchIDs),
+                actorID: environment.localUserID
+            )
+            batchStatusMessage = res.skippedCount > 0
+                ? "已删除 \(res.deletedCount) 笔，跳过 \(res.skippedCount) 笔关联账单"
+                : "已批量删除 \(res.deletedCount) 笔流水"
+            isBatchSelecting = false
+            selectedBatchIDs.removeAll()
+            environment.notifyMutation()
+            loadData()
+        } catch {
+            errorMessage = friendlyAppError(error)
         }
     }
 

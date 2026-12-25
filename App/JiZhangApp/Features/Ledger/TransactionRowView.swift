@@ -277,6 +277,9 @@ struct TransactionRowView: View {
         case .income:
             break
         }
+        for tag in tx.decodedTags.prefix(3) {
+            result.append(BadgeItem(id: "tag-\(tag)", text: "#\(tag)", color: .teal))
+        }
         return result
     }
 

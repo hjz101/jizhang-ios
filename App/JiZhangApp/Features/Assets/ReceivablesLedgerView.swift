@@ -27,6 +27,7 @@ struct ReceivablesLedgerView: View {
     @State private var settlingExpenseID: UUID?
     @State private var showBatchSettlement = false
     @State private var writingOffItem: PendingReimbursementItem?
+    @State private var exportedPDFURL: URL?
     @State private var statusBanner: String?
     @State private var errorMessage: String?
 
@@ -83,6 +84,23 @@ struct ReceivablesLedgerView: View {
         }
         .navigationTitle("应收 / 报销 / AA 台账")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if !pendingItems.isEmpty {
+                    if let exportedPDFURL {
+                        ShareLink(item: exportedPDFURL) {
+                            Label("分享 PDF", systemImage: "square.and.arrow.up")
+                        }
+                    } else {
+                        Button {
+                            exportReimbursementPDF()
+                        } label: {
+                            Label("导出 PDF", systemImage: "doc.richtext")
+                        }
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showBatchSettlement) {
             ReimbursementSettlementSheet(
                 ledgerID: environment.activeLedgerID,
@@ -280,6 +298,39 @@ struct ReceivablesLedgerView: View {
                 }
             }
             .cardContainerStyle(padding: 0, cornerRadius: 22)
+        }
+    }
+
+    private func exportReimbursementPDF() {
+        do {
+            let entries: [ReimbursementPDFGenerator.Entry] = pendingItems.map { item in
+                let tx = item.expense
+                let catName = tx.categoryID.flatMap { categoriesByID[$0]?.name } ?? "支出"
+                let title = tx.merchant?.nonEmpty ?? tx.note?.nonEmpty ?? catName
+                let atts = (try? environment.attachmentRepository.listAttachments(transactionID: tx.id)) ?? []
+                let imgs = atts.compactMap {
+                    AttachmentStorage.loadImage(fileName: $0.fileName, in: environment.attachmentsDirectoryURL)
+                }
+                return ReimbursementPDFGenerator.Entry(
+                    dateText: formatShortDateCN(tx.occurredAt),
+                    title: title,
+                    categoryName: catName,
+                    reimbursableText: Money.format(tx.reimbursableMinor, currencyCode: tx.currencyCode),
+                    pendingText: Money.format(item.pendingMinor, currencyCode: tx.currencyCode),
+                    note: tx.note,
+                    images: imgs
+                )
+            }
+            let url = try ReimbursementPDFGenerator.generatePDF(
+                ledgerName: activeLedger?.name ?? "个人账本",
+                currencyCode: currencyCode,
+                totalPendingText: Money.format(totalPendingMinor, currencyCode: currencyCode),
+                entries: entries
+            )
+            exportedPDFURL = url
+            statusBanner = "报销单 PDF（含小票附图）已就绪，点击右上角分享或打印。"
+        } catch {
+            errorMessage = "生成 PDF 失败：\(error.localizedDescription)"
         }
     }
 

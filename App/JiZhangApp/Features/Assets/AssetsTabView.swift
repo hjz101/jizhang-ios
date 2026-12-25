@@ -14,6 +14,7 @@ struct AssetsTabView: View {
     @State private var accountSnapshots: [AccountBalanceSnapshot] = []
     @State private var creditCardSummaries: [UUID: CreditCardCycleSummary] = [:]
     @State private var pendingReimbursementCount: Int = 0
+    @State private var installmentSummary: InstallmentSummary?
     @State private var errorMessage: String?
 
     @State private var showAccountForm = false
@@ -77,6 +78,7 @@ struct AssetsTabView: View {
                                 netWorthTrendCard
                             }
                             pendingReceivablesCard(netWorthSummary.pendingReceivableMinor)
+                            installmentsEntryCard
                         }
 
                         quickActionsRow
@@ -536,6 +538,52 @@ struct AssetsTabView: View {
                     .foregroundStyle(.tertiary)
             }
             .liquidGlassTintedCard(tint: tint, padding: 14, cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var installmentsEntryCard: some View {
+        let locked = installmentSummary?.monthlyLockedOutflowMinor ?? 0
+        let count = installmentSummary?.activePlanCount ?? 0
+        let tint: Color = count > 0 ? .indigo : .secondary
+
+        return NavigationLink {
+            InstallmentsView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "calendar.badge.clock")
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(tint.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("分期与借贷进度")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(
+                        count > 0
+                            ? "\(count) 项进行中 · 每月锁死 \(environment.maskedMoney(locked, currencyCode: currencyCode))"
+                            : "管理消费分期、车贷房贷或亲友借还"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                if let debt = installmentSummary?.totalRemainingDebtMinor, debt > 0 {
+                    Text("剩 \(environment.maskedMoney(debt, currencyCode: currencyCode))")
+                        .font(.caption.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.indigo)
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .cardContainerStyle(padding: 14, cornerRadius: 22)
         }
         .buttonStyle(.plain)
     }
@@ -1008,6 +1056,7 @@ struct AssetsTabView: View {
                 primaryWorkSummary = nil
                 primaryWorkTodayLog = nil
             }
+            installmentSummary = try? environment.installmentPlanRepository.summary(ledgerID: ledgerID)
             errorMessage = nil
         } catch {
             errorMessage = friendlyAppError(error)

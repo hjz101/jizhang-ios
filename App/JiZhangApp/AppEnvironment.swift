@@ -219,6 +219,7 @@ final class AppEnvironment {
     private(set) var savingGoalRepository: SavingGoalRepository
     private(set) var attachmentRepository: AttachmentRepository
     private(set) var exchangeRateRepository: ExchangeRateRepository
+    private(set) var installmentPlanRepository: InstallmentPlanRepository
     private(set) var companionEngine: CompanionCommentaryEngine
     private(set) var smartEntryCoordinator: SmartEntryCoordinator
 
@@ -369,6 +370,7 @@ final class AppEnvironment {
         self.savingGoalRepository = SavingGoalRepository(database: db)
         self.attachmentRepository = AttachmentRepository(database: db)
         self.exchangeRateRepository = ExchangeRateRepository(database: db)
+        self.installmentPlanRepository = InstallmentPlanRepository(database: db)
         self.companionEngine = CompanionCommentaryEngine()
         self.smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: db,
@@ -546,6 +548,7 @@ final class AppEnvironment {
         savingGoalRepository = SavingGoalRepository(database: newDB)
         attachmentRepository = AttachmentRepository(database: newDB)
         exchangeRateRepository = ExchangeRateRepository(database: newDB)
+        installmentPlanRepository = InstallmentPlanRepository(database: newDB)
         companionEngine = CompanionCommentaryEngine()
         smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: newDB,

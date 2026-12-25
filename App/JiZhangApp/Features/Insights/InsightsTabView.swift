@@ -36,6 +36,7 @@ struct InsightsTabView: View {
 
     @State private var selectedDay: DailySpendPoint?
     @State private var showBudgetEditor = false
+    @State private var showSharePoster = false
     @State private var editingCategoryBudget: CategoryBudgetEditorContext?
     @State private var errorMessage: String?
 
@@ -97,6 +98,8 @@ struct InsightsTabView: View {
 
                         savingGoalsOverviewCard
 
+                        deepDiveShortcutsRow
+
                         if !intentBreakdown.isEmpty {
                             spendIntentBreakdownCard
                         }
@@ -145,6 +148,29 @@ struct InsightsTabView: View {
                 }
             }
             .navigationTitle("洞察")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSharePoster = true
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("生成清醒战报长图")
+                }
+            }
+            .sheet(isPresented: $showSharePoster) {
+                ShareableReportCardSheet(
+                    ledgerName: activeLedger?.name ?? "个人账本",
+                    year: selectedYear,
+                    month: selectedMonth,
+                    currencyCode: currencyCode,
+                    monthlySummary: monthlySummary,
+                    annualReview: annualReview,
+                    noSpendSummary: noSpendSummary,
+                    wishlistSummary: wishlistSummary,
+                    workAllocation: workAllocation
+                )
+            }
             .sheet(isPresented: $showBudgetEditor) {
                 BudgetEditorSheet(
                     ledgerID: activeLedger?.id ?? environment.activeLedgerID,
@@ -1511,6 +1537,52 @@ struct InsightsTabView: View {
                 .font(bold ? .headline.weight(.bold) : .subheadline.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(tint)
+        }
+    }
+
+    private var deepDiveShortcutsRow: some View {
+        HStack(spacing: 10) {
+            NavigationLink {
+                HabitDiagnosticsView(year: selectedYear, month: selectedMonth)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "cup.and.saucer.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("商户与拿铁因子")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("排行 · 深夜 · 周末")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .cardContainerStyle(padding: 12, cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                TagBreakdownView()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "number")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.teal)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("#标签 专项账单")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("旅行 · 装修 · 项目")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .cardContainerStyle(padding: 12, cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
         }
     }
 
