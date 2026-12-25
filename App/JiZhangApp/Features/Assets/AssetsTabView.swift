@@ -114,6 +114,17 @@ struct AssetsTabView: View {
             }
             .navigationTitle("资产")
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.18)) {
+                            environment.isPrivacyMaskEnabled.toggle()
+                        }
+                    } label: {
+                        Image(systemName: environment.isPrivacyMaskEnabled ? "eye.slash.fill" : "eye.fill")
+                    }
+                    .sensoryFeedback(.selection, trigger: environment.isPrivacyMaskEnabled)
+                    .accessibilityLabel(environment.isPrivacyMaskEnabled ? "显示金额" : "隐藏金额")
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         showAccountForm = true
@@ -182,8 +193,11 @@ struct AssetsTabView: View {
             if group.id == "credit" {
                 VStack(spacing: 12) {
                     ForEach(Array(group.items.enumerated()), id: \.element.id) { index, snapshot in
-                        Button {
-                            calibratedSnapshot = snapshot
+                        NavigationLink {
+                            AccountTransactionsView(
+                                snapshot: snapshot,
+                                creditCycle: creditCardSummaries[snapshot.account.id]
+                            )
                         } label: {
                             creditCardHeroTile(snapshot, variant: index)
                         }
@@ -196,8 +210,11 @@ struct AssetsTabView: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(group.items.enumerated()), id: \.element.id) { index, snapshot in
-                        Button {
-                            calibratedSnapshot = snapshot
+                        NavigationLink {
+                            AccountTransactionsView(
+                                snapshot: snapshot,
+                                creditCycle: creditCardSummaries[snapshot.account.id]
+                            )
                         } label: {
                             accountRow(snapshot)
                                 .padding(.horizontal, 14)
@@ -341,7 +358,7 @@ struct AssetsTabView: View {
                 Text("净资产")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Color.white.opacity(0.80))
-                Text(Money.format(summary.netWorthMinor, currencyCode: currencyCode))
+                Text(environment.maskedMoney(summary.netWorthMinor, currencyCode: currencyCode))
                     .font(.system(.largeTitle, design: .rounded).weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(.white)
@@ -358,7 +375,7 @@ struct AssetsTabView: View {
                     Text("总资产")
                         .font(.caption2)
                         .foregroundStyle(Color.white.opacity(0.74))
-                    Text(Money.format(summary.totalAssetsMinor, currencyCode: currencyCode))
+                    Text(environment.maskedMoney(summary.totalAssetsMinor, currencyCode: currencyCode))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.white)
@@ -370,7 +387,7 @@ struct AssetsTabView: View {
                     Text("总负债")
                         .font(.caption2)
                         .foregroundStyle(Color.white.opacity(0.74))
-                    Text(Money.format(summary.totalLiabilitiesMinor, currencyCode: currencyCode))
+                    Text(environment.maskedMoney(summary.totalLiabilitiesMinor, currencyCode: currencyCode))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(summary.totalLiabilitiesMinor > 0 ? Color(hex: 0xFFB4B4) : Color.white.opacity(0.90))
@@ -407,7 +424,7 @@ struct AssetsTabView: View {
 
                 Spacer()
 
-                Text(Money.format(amountMinor, currencyCode: currencyCode))
+                Text(environment.maskedMoney(amountMinor, currencyCode: currencyCode))
                     .font(.subheadline.weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(amountMinor > 0 ? .orange : .secondary)
@@ -642,7 +659,7 @@ struct AssetsTabView: View {
                                 .background(Capsule().fill(Color.white.opacity(0.18)))
                         }
                     }
-                    Text("信用卡 · 轻点校准")
+                    Text("信用卡 · 查看流水")
                         .font(.caption2)
                         .foregroundStyle(Color.white.opacity(0.72))
                 }
@@ -650,7 +667,7 @@ struct AssetsTabView: View {
                 Spacer()
 
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(Money.format(snapshot.balanceMinor, currencyCode: account.currencyCode))
+                    Text(environment.maskedMoney(snapshot.balanceMinor, currencyCode: account.currencyCode))
                         .font(.title3.weight(.bold))
                         .monospacedDigit()
                         .foregroundStyle(.white)
@@ -707,11 +724,11 @@ struct AssetsTabView: View {
                 Spacer()
 
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(Money.format(snapshot.balanceMinor, currencyCode: account.currencyCode))
+                    Text(environment.maskedMoney(snapshot.balanceMinor, currencyCode: account.currencyCode))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(snapshot.balanceMinor < 0 ? environment.themeAccent.expenseColor(for: colorScheme) : .primary)
-                    Text(account.type == .investmentManual ? "轻点更新估值" : "轻点校准")
+                    Text("查看流水")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }

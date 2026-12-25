@@ -231,7 +231,13 @@ struct CockpitHeroCard: View {
     @ViewBuilder
     private func heroAmountView(amountMinor: Int64, isNegativeHighlight: Bool, prefix: String) -> some View {
         let primaryColor: Color = isNegativeHighlight ? Color(hex: 0xFFD0D0) : .white
-        if environment.displayInLifeHours,
+        if environment.isPrivacyMaskEnabled {
+            Text(environment.maskedMoney(amountMinor, currencyCode: currencyCode))
+                .font(.system(.largeTitle, design: .rounded).weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(primaryColor)
+                .lineLimit(1)
+        } else if environment.displayInLifeHours,
            let rate,
            let mins = LifeHoursFormatter.minutes(forAmountMinor: amountMinor, hourlyRateMinor: rate.hourlyRateMinor) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -430,19 +436,21 @@ struct CockpitHeroCard: View {
         HStack(spacing: 10) {
             footerMetric(
                 title: "本月净支出",
-                value: formattedMetric(summary.netExpenseMinor, isExpense: true),
+                value: environment.isPrivacyMaskEnabled
+                    ? environment.maskedMoney(summary.netExpenseMinor, currencyCode: currencyCode)
+                    : formattedMetric(summary.netExpenseMinor, isExpense: true),
                 color: .white
             )
             Spacer(minLength: 4)
             footerMetric(
                 title: "可支配收入",
-                value: Money.format(summary.disposableIncomeMinor, currencyCode: currencyCode),
+                value: environment.maskedMoney(summary.disposableIncomeMinor, currencyCode: currencyCode),
                 color: Color.white.opacity(0.95)
             )
             Spacer(minLength: 4)
             footerMetric(
                 title: "本月结余",
-                value: Money.format(summary.netCashFlowMinor, currencyCode: currencyCode, showSign: true),
+                value: environment.maskedMoney(summary.netCashFlowMinor, currencyCode: currencyCode, showSign: true),
                 color: summary.netCashFlowMinor >= 0 ? Color(hex: 0xBBF7D0) : Color(hex: 0xFFB4B4),
                 alignment: .trailing
             )

@@ -197,6 +197,9 @@ struct TransactionRowView: View {
     }
 
     private var amountText: String {
+        if environment.isPrivacyMaskEnabled {
+            return environment.maskedMoney(tx.amountMinor, currencyCode: tx.currencyCode)
+        }
         switch tx.kind {
         case .expense:
             return "-\(Money.format(tx.amountMinor, currencyCode: tx.currencyCode))"

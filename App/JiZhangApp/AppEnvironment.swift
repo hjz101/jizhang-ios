@@ -385,6 +385,13 @@ final class AppEnvironment {
         return true
     }
 
+    func maskedMoney(_ minorUnits: Int64, currencyCode: String, showSign: Bool = false) -> String {
+        if isPrivacyMaskEnabled {
+            return currencyCode == "CNY" ? "¥****" : "\(currencyCode) ****"
+        }
+        return Money.format(minorUnits, currencyCode: currencyCode, showSign: showSign)
+    }
+
     func saveBYOKAPIKey(_ key: String) throws {
         try secretStore.saveAPIKey(key)
     }

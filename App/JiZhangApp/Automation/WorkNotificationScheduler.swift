@@ -13,6 +13,7 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
 
     static let identifierPrefix = "jizhang.work_reminder."
     static let reflectionIdentifierPrefix = "jizhang.reflection_due."
+    static let billIdentifierPrefix = "jizhang.bill_due."
     static let categoryIdentifier = "WORK_LOG_REMINDER"
     static let normalActionIdentifier = "WORK_LOG_NORMAL"
     static let restActionIdentifier = "WORK_LOG_REST"
@@ -144,6 +145,121 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
                     trigger: trigger
                 )
                 try? await center.add(request)
+            }
+        }
+    }
+
+    @MainActor
+    func rescheduleBillReminders(environment: AppEnvironment, now: Date = Date()) async {
+        guard !environment.isDatabaseUnavailable else { return }
+        let enabled = environment.billReminderEnabled
+        let daysBefore = min(max(environment.billReminderDaysBefore, 1), 7)
+        let ledgerID = environment.activeLedgerID
+        let recurringRepo = environment.recurringRuleRepository
+        let accountRepo = environment.accountRepository
+        let txRepo = environment.transactionRepository
+
+        await serialQueue.run {
+            let center = UNUserNotificationCenter.current()
+            let pending = await center.pendingNotificationRequests()
+            let oldIDs = pending
+                .map(\.identifier)
+                .filter { $0.hasPrefix(Self.billIdentifierPrefix) }
+            if !oldIDs.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: oldIDs)
+            }
+
+            guard enabled else { return }
+            let settings = await center.notificationSettings()
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                break
+            default:
+                return
+            }
+
+            let cal = Self.gregorianCalendar(matching: .current)
+            var scheduledCount = 0
+
+            // 1. Recurring expense bills within next 30 days
+            if let bills = try? recurringRepo.upcomingBills(ledgerID: ledgerID, withinDays: 30, referenceDate: now) {
+                for bill in bills where bill.rule.kind == .expense && scheduledCount < 14 {
+                    let dueDate = Date(timeIntervalSince1970: TimeInterval(bill.rule.nextDueAt) / 1000)
+                    let dueStart = cal.startOfDay(for: dueDate)
+                    let targetDay = cal.date(byAdding: .day, value: -daysBefore, to: dueStart) ?? dueStart
+                    guard let fireDate = cal.date(bySettingHour: 9, minute: 30, second: 0, of: targetDay),
+                          fireDate > now else {
+                        continue
+                    }
+
+                    var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
+                    comps.calendar = cal
+                    comps.timeZone = cal.timeZone
+
+                    let content = UNMutableNotificationContent()
+                    content.title = "固定账单即将到期：\(bill.rule.title)"
+                    content.body = "预计支出 \(Money.format(bill.rule.amountMinor, currencyCode: bill.rule.currencyCode))（提前 \(daysBefore) 天提醒），记得核对是否续订。"
+                    content.sound = .default
+
+                    let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                    let request = UNNotificationRequest(
+                        identifier: "\(Self.billIdentifierPrefix)rule.\(bill.rule.id.uuidString)",
+                        content: content,
+                        trigger: trigger
+                    )
+                    try? await center.add(request)
+                    scheduledCount += 1
+                }
+            }
+
+            // 2. Credit card repayment due dates
+            if let snapshots = try? accountRepo.listAccountBalances(ledgerID: ledgerID, asOfMs: nil, includeArchived: false),
+               let allTxs = try? txRepo.fetchLedgerTransactions(ledgerID: ledgerID, fromMs: nil, toMs: nil) {
+                let rawTxs = allTxs.map(\.transaction)
+                for snap in snapshots where snap.account.type == .creditCard && scheduledCount < 20 {
+                    guard let statementDay = snap.account.statementDay,
+                          let dueRule = snap.account.dueRule else { continue }
+                    let cardTxs = rawTxs.filter {
+                        $0.accountID == snap.account.id || $0.counterpartyAccountID == snap.account.id
+                    }
+                    guard let cycle = try? CreditCardCycleCalculator.computeCycle(
+                        account: snap.account,
+                        statementDay: statementDay,
+                        dueRule: dueRule,
+                        transactions: cardTxs,
+                        asOfDate: now
+                    ),
+                          cycle.statementBalanceMinor > 0,
+                          cycle.daysUntilDue > 0 else {
+                        continue
+                    }
+
+                    let offsetDays = max(0, cycle.daysUntilDue - daysBefore)
+                    let todayStart = cal.startOfDay(for: now)
+                    let targetDay = cal.date(byAdding: .day, value: offsetDays, to: todayStart) ?? todayStart
+                    guard let fireDate = cal.date(bySettingHour: 9, minute: 30, second: 0, of: targetDay),
+                          fireDate > now else {
+                        continue
+                    }
+
+                    var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
+                    comps.calendar = cal
+                    comps.timeZone = cal.timeZone
+
+                    let content = UNMutableNotificationContent()
+                    content.title = "信用卡还款提醒：\(snap.account.name)"
+                    content.body = "本期已出账单 \(Money.format(cycle.statementBalanceMinor, currencyCode: snap.account.currencyCode))，请按期还款避免逾期。"
+                    content.sound = .default
+
+                    let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                    let request = UNNotificationRequest(
+                        identifier: "\(Self.billIdentifierPrefix)card.\(snap.account.id.uuidString)",
+                        content: content,
+                        trigger: trigger
+                    )
+                    try? await center.add(request)
+                    scheduledCount += 1
+                }
             }
         }
     }

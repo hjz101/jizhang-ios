@@ -65,6 +65,8 @@ struct SettingsTabView: View {
 
                         companionAndCockpitCard($env)
 
+                        privacyAndRemindersCard($env)
+
                         preferencesCard($env)
 
                         if activeLedger?.kind == .personal {
@@ -463,6 +465,85 @@ struct SettingsTabView: View {
                             _ = await WorkNotificationScheduler.shared.requestAuthorization()
                         }
                         await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)
+                    }
+                }
+            }
+            .cardContainerStyle(padding: 16, cornerRadius: 22)
+        }
+    }
+
+    private func privacyAndRemindersCard(_ env: Bindable<AppEnvironment>) -> some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "隐私安全与账单提醒")
+
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle(isOn: env.isBiometricLockEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("Face ID / 密码应用锁", systemImage: "lock.shield.fill")
+                            .font(.subheadline)
+                        Text("切入后台自动模糊并上锁，重新打开需验证身份")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(accent)
+
+                Divider().opacity(0.55)
+
+                Toggle(isOn: env.isPrivacyMaskEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("金额隐私打码（¥****）", systemImage: "eye.slash.fill")
+                            .font(.subheadline)
+                        Text("也可在明细/资产页右上角眼睛图标随时切换")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(accent)
+
+                Divider().opacity(0.55)
+
+                Toggle(isOn: env.billReminderEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("固定账单与信用卡还款提醒", systemImage: "calendar.badge.clock")
+                            .font(.subheadline)
+                        Text("到期前于 09:30 发送本地提醒，防忘记续费或逾期")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(accent)
+                .onChange(of: environment.billReminderEnabled) { _, newValue in
+                    Task {
+                        if newValue {
+                            _ = await WorkNotificationScheduler.shared.requestAuthorization()
+                        }
+                        await WorkNotificationScheduler.shared.rescheduleBillReminders(environment: environment)
+                    }
+                }
+
+                if environment.billReminderEnabled {
+                    Stepper(
+                        value: env.billReminderDaysBefore,
+                        in: 1...7
+                    ) {
+                        HStack {
+                            Text("提前提醒天数")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("提前 \(environment.billReminderDaysBefore) 天")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(accent)
+                        }
+                    }
+                    .onChange(of: environment.billReminderDaysBefore) { _, _ in
+                        Task {
+                            await WorkNotificationScheduler.shared.rescheduleBillReminders(environment: environment)
+                        }
                     }
                 }
             }

@@ -283,6 +283,19 @@ struct LedgerTabView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
             .navigationTitle(activeLedger?.name ?? "明细")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.18)) {
+                            environment.isPrivacyMaskEnabled.toggle()
+                        }
+                    } label: {
+                        Image(systemName: environment.isPrivacyMaskEnabled ? "eye.slash.fill" : "eye.fill")
+                    }
+                    .sensoryFeedback(.selection, trigger: environment.isPrivacyMaskEnabled)
+                    .accessibilityLabel(environment.isPrivacyMaskEnabled ? "显示金额" : "隐藏金额")
+                }
+            }
             .sheet(item: $inspectedDetail, onDismiss: {
                 if let request = pendingQuickEntry {
                     pendingQuickEntry = nil

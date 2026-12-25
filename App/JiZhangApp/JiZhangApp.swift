@@ -5,11 +5,14 @@ struct JiZhangApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var environment: AppEnvironment?
     @State private var startupError: String?
+    @State private var isAppLocked: Bool = false
 
     init() {
         WorkNotificationScheduler.shared.registerCategoriesAndDelegate()
         do {
-            _environment = State(initialValue: try AppEnvironment())
+            let env = try AppEnvironment()
+            _environment = State(initialValue: env)
+            _isAppLocked = State(initialValue: env.isBiometricLockEnabled)
         } catch {
             _environment = State(initialValue: nil)
             _startupError = State(initialValue: error.localizedDescription)
@@ -19,27 +22,47 @@ struct JiZhangApp: App {
     var body: some Scene {
         WindowGroup {
             if let environment {
-                RootTabView()
-                    .environment(environment)
-                    .preferredColorScheme(environment.appearanceMode.colorScheme)
-                    .tint(environment.themeAccent.dynamicTintColor)
-                    .task(id: environment.refreshToken) {
-                        await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
-                        await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)
-                    }
-                    .onChange(of: scenePhase) { _, newPhase in
-                        if newPhase == .active {
-                            Task {
-                                await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
-                                await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)
+                ZStack {
+                    RootTabView()
+                        .environment(environment)
+                        .preferredColorScheme(environment.appearanceMode.colorScheme)
+                        .tint(environment.themeAccent.dynamicTintColor)
+                        .blur(radius: shouldPrivacyBlur(environment: environment) ? 18 : 0)
+
+                    if isAppLocked && environment.isBiometricLockEnabled {
+                        BiometricLockOverlay {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                isAppLocked = false
                             }
-                        } else if newPhase == .background, !environment.isDatabaseUnavailable {
+                        }
+                        .environment(environment)
+                        .transition(.opacity)
+                    }
+                }
+                .task(id: environment.refreshToken) {
+                    await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
+                    await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)
+                    await WorkNotificationScheduler.shared.rescheduleBillReminders(environment: environment)
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    if newPhase == .active {
+                        Task {
+                            await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
+                            await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)
+                            await WorkNotificationScheduler.shared.rescheduleBillReminders(environment: environment)
+                        }
+                    } else if newPhase == .background {
+                        if environment.isBiometricLockEnabled {
+                            isAppLocked = true
+                        }
+                        if !environment.isDatabaseUnavailable {
                             environment.externalBackupCoordinator.performBackupIfNeeded(
                                 db: environment.databaseManager,
                                 lastMutationAtMs: environment.lastMutationAtMs
                             )
                         }
                     }
+                }
             } else {
                 ContentUnavailableView(
                     "数据库初始化失败",
@@ -48,5 +71,12 @@ struct JiZhangApp: App {
                 )
             }
         }
+    }
+
+    private func shouldPrivacyBlur(environment: AppEnvironment) -> Bool {
+        if isAppLocked && environment.isBiometricLockEnabled {
+            return true
+        }
+        return scenePhase != .active && (environment.isBiometricLockEnabled || environment.isPrivacyMaskEnabled)
     }
 }
