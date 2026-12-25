@@ -25,11 +25,13 @@ struct JiZhangApp: App {
                     .tint(environment.themeAccent.dynamicTintColor)
                     .task(id: environment.refreshToken) {
                         await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
+                        await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)
                     }
                     .onChange(of: scenePhase) { _, newPhase in
                         if newPhase == .active {
                             Task {
                                 await WorkNotificationScheduler.shared.rescheduleRollingWeek(environment: environment)
+                                await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)
                             }
                         } else if newPhase == .background, !environment.isDatabaseUnavailable {
                             environment.externalBackupCoordinator.performBackupIfNeeded(

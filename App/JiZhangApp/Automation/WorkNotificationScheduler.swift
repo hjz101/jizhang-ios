@@ -11,6 +11,7 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
     static let shared = WorkNotificationScheduler()
 
     static let identifierPrefix = "jizhang.work_reminder."
+    static let reflectionIdentifierPrefix = "jizhang.reflection_due."
     static let categoryIdentifier = "WORK_LOG_REMINDER"
     static let normalActionIdentifier = "WORK_LOG_NORMAL"
     static let restActionIdentifier = "WORK_LOG_REST"
@@ -77,6 +78,71 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
                 now: now,
                 calendar: .current
             )
+        }
+    }
+
+    @MainActor
+    func rescheduleReflectionReminders(environment: AppEnvironment, now: Date = Date()) async {
+        guard !environment.isDatabaseUnavailable else { return }
+        let enabled = environment.reflectionReminderEnabled
+        let ledgerID = environment.activeLedgerID
+        let repo = environment.spendReflectionRepository
+
+        await serialQueue.run {
+            let center = UNUserNotificationCenter.current()
+            let pending = await center.pendingNotificationRequests()
+            let oldIDs = pending
+                .map(\.identifier)
+                .filter { $0.hasPrefix(Self.reflectionIdentifierPrefix) }
+            if !oldIDs.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: oldIDs)
+            }
+
+            guard enabled else { return }
+            let settings = await center.notificationSettings()
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                break
+            default:
+                return
+            }
+
+            let nowMs = Int64((now.timeIntervalSince1970 * 1000).rounded())
+            let upcoming = (try? repo.listUpcomingReflections(ledgerID: ledgerID, afterMs: nowMs, limit: 20)) ?? []
+            guard !upcoming.isEmpty else { return }
+
+            let cal = Self.gregorianCalendar(matching: .current)
+            for reflection in upcoming {
+                let rawDate = Date(timeIntervalSince1970: TimeInterval(reflection.dueAt) / 1000)
+                let fireDate: Date
+                let hour = cal.component(.hour, from: rawDate)
+                if hour < 9 || hour >= 22 {
+                    // Gently shift late-night/early-morning due times to 10:00 AM next morning
+                    let dayStart = cal.startOfDay(for: rawDate)
+                    let baseDay = hour >= 22 ? (cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart) : dayStart
+                    fireDate = cal.date(bySettingHour: 10, minute: 0, second: 0, of: baseDay) ?? rawDate
+                } else {
+                    fireDate = rawDate
+                }
+                guard fireDate > now else { continue }
+
+                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
+                comps.calendar = cal
+                comps.timeZone = cal.timeZone
+
+                let content = UNMutableNotificationContent()
+                content.title = "7 天消费回访到期"
+                content.body = "7 天前的那笔冲动或大额消费，现在回头看值回票价还是后悔了？"
+                content.sound = .default
+
+                let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                let request = UNNotificationRequest(
+                    identifier: "\(Self.reflectionIdentifierPrefix)\(reflection.id.uuidString)",
+                    content: content,
+                    trigger: trigger
+                )
+                try? await center.add(request)
+            }
         }
     }
 

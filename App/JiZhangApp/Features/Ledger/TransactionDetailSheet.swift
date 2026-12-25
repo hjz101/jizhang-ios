@@ -133,6 +133,10 @@ struct TransactionDetailSheet: View {
                 }
                 Divider().padding(.leading, 14)
                 infoRow("时间", value: Self.formatFullDate(tx.occurredAt))
+                if let intent = tx.spendIntent {
+                    Divider().padding(.leading, 14)
+                    infoRow("消费意图", value: intent.displayName)
+                }
                 if let merchant = tx.merchant?.nonEmpty {
                     Divider().padding(.leading, 14)
                     infoRow("商户", value: merchant)

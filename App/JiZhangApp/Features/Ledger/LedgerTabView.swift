@@ -42,6 +42,8 @@ struct LedgerTabView: View {
     @State private var needsSalarySlip: Bool = false
     @State private var activeWorkProfiles: [WorkProfile] = []
     @State private var unloggedWorkProfiles: [WorkProfile] = []
+    @State private var reflectionSummary: SpendReflectionSummary?
+    @State private var dashboardCommentary: CompanionCommentary?
     @State private var showSavingsTargetSheet: Bool = false
     @State private var pendingInboxCount: Int = 0
     @State private var transactions: [TransactionDetail] = []
@@ -200,6 +202,14 @@ struct LedgerTabView: View {
                                 )
                             }
 
+                            if let reflectionSummary, reflectionSummary.pendingDueCount > 0 {
+                                dueReflectionBanner(count: reflectionSummary.pendingDueCount)
+                            }
+
+                            if let activeCommentary = environment.latestCompanionCommentary ?? dashboardCommentary {
+                                companionCard(activeCommentary)
+                            }
+
                             if needsSalarySlip {
                                 salaryBanner
                             }
@@ -302,9 +312,19 @@ struct LedgerTabView: View {
                     profiles: context.profiles,
                     initialProfileID: context.profiles.first?.id,
                     initialWorkDate: context.workDate,
-                    onSaved: { _ in
+                    onSaved: { savedLog in
                         refreshWorkLogReminder()
                         loadData()
+                        let remark = environment.companionEngine.commentOnWorkLog(
+                            persona: environment.companionPersona,
+                            regularMinutes: savedLog.regularMinutes,
+                            overtimeMinutes: savedLog.overtimeMinutes,
+                            isRestDay: savedLog.isRestDay,
+                            actualHourlyRateMinor: cockpitDashboard?.lifeRate?.hourlyRateMinor,
+                            currencyCode: currencyCode,
+                            isBreakevenReached: cockpitDashboard?.safeToSpend.isBreakevenReached ?? false
+                        )
+                        environment.latestCompanionCommentary = remark
                     },
                     onDeleted: {
                         refreshWorkLogReminder()
@@ -344,6 +364,10 @@ struct LedgerTabView: View {
             }
             .onChange(of: environment.workReminderEnabled) { _, _ in
                 refreshWorkLogReminder()
+            }
+            .onChange(of: environment.companionPersona) { _, _ in
+                environment.latestCompanionCommentary = nil
+                refreshDashboardCommentary()
             }
             .task(id: queryTaskKey) {
                 loadData()
@@ -705,6 +729,114 @@ struct LedgerTabView: View {
         .buttonStyle(.plain)
     }
 
+    private func dueReflectionBanner(count: Int) -> some View {
+        let tint = Color.purple
+        return NavigationLink {
+            SpendReflectionView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.uturn.left.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(tint.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("7 天消费回访 (\(count))")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                    Text("有 \(count) 笔冲动或大额消费到期复盘，来看看值不值")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .liquidGlassTintedCard(tint: tint, padding: 14, cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func companionCard(_ commentary: CompanionCommentary) -> some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: commentary.persona.systemImage)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(accent.opacity(0.14)))
+
+                Text(commentary.headline)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                Spacer(minLength: 4)
+
+                Menu {
+                    ForEach(CompanionPersona.allCases) { persona in
+                        Button {
+                            environment.companionPersona = persona
+                        } label: {
+                            if environment.companionPersona == persona {
+                                Label(persona.displayName, systemImage: "checkmark")
+                            } else {
+                                Text("\(persona.displayName) · \(persona.subtitle)")
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(environment.companionPersona.displayName)
+                            .font(.caption2.weight(.semibold))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(accent.opacity(colorScheme == .dark ? 0.22 : 0.12)))
+                }
+            }
+
+            Text(commentary.message)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .cardContainerStyle(padding: 14, cornerRadius: 20)
+    }
+
+    private func refreshDashboardCommentary() {
+        guard let dashboard = cockpitDashboard else { return }
+        let summary = reflectionSummary ?? SpendReflectionSummary()
+        let persona = environment.companionPersona
+        let useOnDevice = environment.useOnDeviceAI
+        let byok = environment.byokConfiguration
+        let engine = environment.companionEngine
+        let secretStore = environment.secretStore
+        Task {
+            let remark = await engine.commentOnDashboard(
+                persona: persona,
+                dashboard: dashboard,
+                reflectionSummary: summary,
+                useOnDeviceAI: useOnDevice,
+                byokConfiguration: byok,
+                secretStore: secretStore,
+                httpTransport: URLSessionHTTPTransport()
+            )
+            await MainActor.run {
+                dashboardCommentary = remark
+            }
+        }
+    }
+
     private var salaryBanner: some View {
         let incomeTint = environment.themeAccent.incomeColor(for: colorScheme)
         return Button {
@@ -857,6 +989,12 @@ struct LedgerTabView: View {
                     savingsTargetMinor: environment.monthlySavingsTargetMinor,
                     refundMode: .byOccurrenceMonth
                 )
+                reflectionSummary = try environment.spendReflectionRepository.summary(
+                    ledgerID: ledgerID,
+                    year: selectedYear,
+                    month: selectedMonth
+                )
+                refreshDashboardCommentary()
 
                 if ledger?.kind == .personal {
                     needsSalarySlip = try environment.salaryRepository.needsCurrentMonthSlip(

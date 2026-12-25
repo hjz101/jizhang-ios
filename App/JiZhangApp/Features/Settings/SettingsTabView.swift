@@ -12,6 +12,7 @@ struct SettingsTabView: View {
     @State private var showSalaryProfile = false
     @State private var showSalarySlip = false
     @State private var showWorkReminderSettings = false
+    @State private var showSavingsTargetSheet = false
 
     private var backupStatusText: String {
         let coordinator = environment.externalBackupCoordinator
@@ -62,6 +63,8 @@ struct SettingsTabView: View {
 
                         appearanceAndThemeCard
 
+                        companionAndCockpitCard($env)
+
                         preferencesCard($env)
 
                         if activeLedger?.kind == .personal {
@@ -100,6 +103,11 @@ struct SettingsTabView: View {
             }
             .sheet(isPresented: $showWorkReminderSettings) {
                 WorkReminderSettingsSheet()
+            }
+            .sheet(isPresented: $showSavingsTargetSheet) {
+                SavingsTargetSheet(currencyCode: activeLedger?.currencyCode ?? "CNY") {
+                    environment.notifyMutation()
+                }
             }
             .onAppear {
                 loadActiveLedger()
@@ -352,6 +360,109 @@ struct SettingsTabView: View {
                             }
                             .buttonStyle(.plain)
                         }
+                    }
+                }
+            }
+            .cardContainerStyle(padding: 16, cornerRadius: 22)
+        }
+    }
+
+    private func companionAndCockpitCard(_ env: Bindable<AppEnvironment>) -> some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let currencyCode = activeLedger?.currencyCode ?? "CNY"
+
+        return VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(title: "消费搭子与驾驶舱")
+
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("AI 消费搭子人设（默认纯离线运行）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 8) {
+                        ForEach(CompanionPersona.allCases) { persona in
+                            let isSelected = environment.companionPersona == persona
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    environment.companionPersona = persona
+                                }
+                            } label: {
+                                VStack(spacing: 4) {
+                                    Image(systemName: persona.systemImage)
+                                        .font(.subheadline)
+                                    Text(persona.displayName)
+                                        .font(.caption.weight(isSelected ? .semibold : .medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(isSelected ? .white : .primary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(
+                                            isSelected
+                                                ? accent.opacity(0.92)
+                                                : Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.04)
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Text(environment.companionPersona.subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                Divider().opacity(0.55)
+
+                Button {
+                    showSavingsTargetSheet = true
+                } label: {
+                    HStack {
+                        Label("月度固定储蓄目标", systemImage: "shield.lefthalf.filled")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(
+                            environment.monthlySavingsTargetMinor > 0
+                                ? Money.format(environment.monthlySavingsTargetMinor, currencyCode: currencyCode)
+                                : "未设置"
+                        )
+                        .font(.subheadline.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(environment.monthlySavingsTargetMinor > 0 ? accent : .secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Divider().opacity(0.55)
+
+                Toggle(isOn: env.displayInLifeHours) {
+                    Label("以工时成本（⏱）显示支出", systemImage: "clock.arrow.circlepath")
+                        .font(.subheadline)
+                }
+                .tint(accent)
+
+                Divider().opacity(0.55)
+
+                Toggle(isOn: env.reflectionReminderEnabled) {
+                    Label("7 天消费回访本地提醒", systemImage: "bell.badge")
+                        .font(.subheadline)
+                }
+                .tint(accent)
+                .onChange(of: environment.reflectionReminderEnabled) { _, newValue in
+                    Task {
+                        if newValue {
+                            _ = await WorkNotificationScheduler.shared.requestAuthorization()
+                        }
+                        await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)
                     }
                 }
             }

@@ -23,6 +23,7 @@ struct InsightsTabView: View {
     @State private var monthlyReview: MonthlyReviewSummary?
     @State private var annualReview: AnnualReviewSummary?
     @State private var workAllocation: WorkHoursAllocationSummary?
+    @State private var reflectionSummary: SpendReflectionSummary?
 
     @State private var selectedDay: DailySpendPoint?
     @State private var showBudgetEditor = false
@@ -73,6 +74,8 @@ struct InsightsTabView: View {
                         refundModeBar
 
                         workHoursAllocationCard
+
+                        spendReflectionOverviewCard
 
                         if let errorMessage {
                             Text(errorMessage)
@@ -258,6 +261,66 @@ struct InsightsTabView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            }
+        }
+        .cardContainerStyle(padding: 16, cornerRadius: 22)
+    }
+
+    private var spendReflectionOverviewCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let expenseColor = environment.themeAccent.expenseColor(for: colorScheme)
+        let stats = reflectionSummary ?? SpendReflectionSummary()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("消费价值与后悔度复盘", systemImage: "arrow.uturn.left.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                GlassEffectContainer(spacing: 4) {
+                    NavigationLink {
+                        SpendReflectionView()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(stats.pendingDueCount > 0 ? "回访 (\(stats.pendingDueCount))" : "查看榜单")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(stats.pendingDueCount > 0 ? .orange : accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+            }
+
+            HStack(spacing: 10) {
+                radarMetric(
+                    title: "值回票价",
+                    valueText: "\(stats.worthItCount) 笔",
+                    subtitle: stats.worthItTopItems.first?.title ?? "暂无上榜",
+                    tint: incomeColor
+                )
+
+                radarMetric(
+                    title: "后悔消费",
+                    valueText: "\(stats.regretCount) 笔",
+                    subtitle: stats.regretTotalMinor > 0
+                        ? Money.format(stats.regretTotalMinor, currencyCode: currencyCode)
+                        : "零后悔",
+                    tint: stats.regretCount > 0 ? expenseColor : .secondary
+                )
+
+                radarMetric(
+                    title: "深夜冲动",
+                    valueText: "\(stats.lateNightImpulseCount) 笔",
+                    subtitle: "22:00 – 04:00",
+                    tint: stats.lateNightImpulseCount > 0 ? .orange : .secondary
+                )
             }
         }
         .cardContainerStyle(padding: 16, cornerRadius: 22)
@@ -1218,6 +1281,11 @@ struct InsightsTabView: View {
                 refundMode: refundMode
             )
             workAllocation = cockpit.workAllocation
+            reflectionSummary = try environment.spendReflectionRepository.summary(
+                ledgerID: ledgerID,
+                year: selectedYear,
+                month: selectedMonth
+            )
 
             if ledger?.kind == .personal {
                 annualCompensation = try environment.salaryRepository.annualSummary(

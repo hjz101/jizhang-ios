@@ -39,6 +39,9 @@ struct QuickEntrySheet: View {
     @State private var occurredAt: Date = Date()
     @State private var note: String = ""
     @State private var merchant: String = ""
+    @State private var selectedSpendIntent: SpendIntent? = nil
+    @State private var lifeRate: LifeHoursReferenceRate? = nil
+    @State private var todayRemainingMinor: Int64? = nil
     @State private var reimbursableText: String = ""
     @State private var transferFeeText: String = ""
     @State private var showExtraDetails: Bool = false
@@ -131,6 +134,7 @@ struct QuickEntrySheet: View {
             _occurredAt = State(initialValue: Date(timeIntervalSince1970: TimeInterval(tx.occurredAt) / 1000))
             _note = State(initialValue: tx.note ?? "")
             _merchant = State(initialValue: tx.merchant ?? "")
+            _selectedSpendIntent = State(initialValue: tx.spendIntent)
             _selectedAccountID = State(initialValue: tx.accountID)
             _toAccountID = State(initialValue: tx.counterpartyAccountID)
             _selectedCategoryID = State(initialValue: tx.categoryID)
@@ -537,7 +541,27 @@ struct QuickEntrySheet: View {
             }
 
             if !(isReferencedExpense && editingTransaction?.isSplit == true) {
+                if let liveBanner = liveLifeHoursPreview {
+                    HStack(spacing: 8) {
+                        Image(systemName: liveBanner.isHeavy ? "exclamationmark.triangle.fill" : "clock.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(liveBanner.isHeavy ? .orange : environment.themeAccent.accentColor(for: colorScheme))
+                        Text(liveBanner.text)
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(liveBanner.isHeavy ? .orange : .primary)
+                        Spacer(minLength: 0)
+                    }
+                    .liquidGlassTintedCard(
+                        tint: liveBanner.isHeavy ? .orange : environment.themeAccent.accentColor(for: colorScheme),
+                        padding: 10,
+                        cornerRadius: 16
+                    )
+                }
+
                 categoryGrid(orderedExpenseCategories, isExpense: true)
+
+                spendIntentPickerBar
             } else {
                 HStack(spacing: 8) {
                     Image(systemName: "square.split.2x1")
@@ -610,6 +634,69 @@ struct QuickEntrySheet: View {
             }
             .cardContainerStyle(padding: 0)
         }
+    }
+
+    private var liveLifeHoursPreview: (text: String, isHeavy: Bool)? {
+        guard let rate = lifeRate,
+              case .success(let amountMinor) = ExpressionEvaluator.evaluateToMinorUnits(expression, requirePositive: true),
+              amountMinor > 0,
+              let mins = LifeHoursFormatter.minutes(forAmountMinor: amountMinor, hourlyRateMinor: rate.hourlyRateMinor) else {
+            return nil
+        }
+        let formatted = LifeHoursFormatter.format(minutes: mins, dailyStandardMinutes: rate.dailyStandardMinutes)
+        let isHeavy = mins >= Int64(max(60, rate.dailyStandardMinutes))
+        if isHeavy {
+            return ("折合工时 ≈ \(formatted) · 值得你上这么久吗？", true)
+        }
+        return ("折合工时 ≈ \(formatted)（按 \(Money.format(rate.hourlyRateMinor, currencyCode: rate.currencyCode))/h）", false)
+    }
+
+    private var spendIntentPickerBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("消费意图（可选）")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if selectedSpendIntent == .impulse {
+                    Text("7 天后自动提醒复盘")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach(SpendIntent.allCases) { intent in
+                    let isSelected = selectedSpendIntent == intent
+                    let tint: Color = switch intent {
+                    case .essential: .blue
+                    case .joy: .purple
+                    case .impulse: .orange
+                    case .social: .pink
+                    }
+                    Button {
+                        withAnimation(.snappy(duration: 0.18)) {
+                            selectedSpendIntent = isSelected ? nil : intent
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: intent.systemImage)
+                                .font(.caption2)
+                            Text(intent.displayName)
+                                .font(.caption.weight(isSelected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(isSelected ? .white : tint)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
+                        .background(
+                            Capsule()
+                                .fill(isSelected ? tint : tint.opacity(colorScheme == .dark ? 0.18 : 0.10))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .cardContainerStyle(padding: 12, cornerRadius: 18)
     }
 
     // MARK: - Balance Adjustment Edit Form
@@ -1305,6 +1392,22 @@ struct QuickEntrySheet: View {
 
             syncCategoryForMode(mode)
 
+            let now = Date()
+            let nowComps = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now)
+            if let year = nowComps.year, let month = nowComps.month,
+               let dashboard = try? environment.lifeHoursService.computeDashboard(
+                   ledgerID: ledgerID,
+                   year: year,
+                   month: month,
+                   referenceDate: now,
+                   savingsTargetMinor: environment.monthlySavingsTargetMinor
+               ) {
+                lifeRate = dashboard.lifeRate
+                todayRemainingMinor = dashboard.safeToSpend.status == .unconfigured
+                    ? nil
+                    : dashboard.safeToSpend.todayRemainingMinor
+            }
+
             if activeLedger?.kind == .personal {
                 let profile = try environment.salaryRepository.activeProfile(ledgerID: ledgerID)
                 salaryProfile = profile
@@ -1480,6 +1583,7 @@ struct QuickEntrySheet: View {
                             categoryID: tx.isSplit ? tx.categoryID : selectedCategoryID,
                             merchant: merchant.nonEmpty,
                             note: note.nonEmpty,
+                            spendIntent: selectedSpendIntent,
                             reimbursableMinor: preservedSplits.isEmpty ? tx.reimbursableMinor : 0,
                             splits: preservedSplits,
                             actorID: environment.localUserID
@@ -1504,6 +1608,7 @@ struct QuickEntrySheet: View {
                             categoryID: resolved.categoryID,
                             merchant: merchant.nonEmpty,
                             note: note.nonEmpty,
+                            spendIntent: selectedSpendIntent,
                             reimbursableMinor: resolved.reimbursableMinor,
                             splits: resolved.splits,
                             actorID: environment.localUserID
@@ -1666,7 +1771,7 @@ struct QuickEntrySheet: View {
             let occurredMs = Self.timestampMs(occurredAt)
             guard let resolved = buildExpensePayload(amountMinor: amountMinor) else { return }
 
-            _ = try environment.transactionRepository.createExpense(
+            let created = try environment.transactionRepository.createExpense(
                 CreateExpenseInput(
                     ledgerID: ledgerID,
                     accountID: accountID,
@@ -1677,10 +1782,52 @@ struct QuickEntrySheet: View {
                     occurredAtMs: occurredMs,
                     merchant: merchant.nonEmpty,
                     note: note.nonEmpty,
+                    spendIntent: selectedSpendIntent,
                     actorID: environment.localUserID
                 )
             )
-            finishMutation(dismissAfter: dismissAfter, banner: "已记录支出 \(Money.format(amountMinor, currencyCode: currencyCode))")
+            let enqueued = try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)
+            let capturedIntent = selectedSpendIntent
+            let capturedMerchant = merchant.nonEmpty
+            let capturedRate = lifeRate
+            let capturedRemaining = todayRemainingMinor.map { $0 - max(0, amountMinor - resolved.reimbursableMinor) }
+            let capturedPersona = environment.companionPersona
+            let capturedUseOnDevice = environment.useOnDeviceAI
+            let capturedBYOK = environment.byokConfiguration
+            let engine = environment.companionEngine
+            let secretStore = environment.secretStore
+            let env = environment
+            let lifeMinutes = capturedRate.flatMap {
+                LifeHoursFormatter.minutes(
+                    forAmountMinor: max(0, amountMinor - resolved.reimbursableMinor),
+                    hourlyRateMinor: $0.hourlyRateMinor
+                )
+            }
+            Task {
+                if enqueued != nil {
+                    await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)
+                }
+                let commentary = await engine.commentOnExpense(
+                    persona: capturedPersona,
+                    amountMinor: amountMinor,
+                    currencyCode: currencyCode,
+                    merchant: capturedMerchant,
+                    spendIntent: capturedIntent,
+                    occurredAtMs: occurredMs,
+                    lifeMinutes: lifeMinutes,
+                    dailyStandardMinutes: capturedRate?.dailyStandardMinutes ?? 480,
+                    todayRemainingMinor: capturedRemaining,
+                    useOnDeviceAI: capturedUseOnDevice,
+                    byokConfiguration: capturedBYOK,
+                    secretStore: secretStore,
+                    httpTransport: URLSessionHTTPTransport()
+                )
+                await MainActor.run {
+                    env.latestCompanionCommentary = commentary
+                }
+            }
+            let suffix = enqueued != nil ? " · 已加入 7 天回访" : ""
+            finishMutation(dismissAfter: dismissAfter, banner: "已记录支出 \(Money.format(amountMinor, currencyCode: currencyCode))\(suffix)")
         } catch {
             errorMessage = Self.friendlyError(error)
         }
@@ -1903,6 +2050,7 @@ struct QuickEntrySheet: View {
             expression = ""
             note = ""
             merchant = ""
+            selectedSpendIntent = nil
             reimbursableText = ""
             transferFeeText = ""
             splitDrafts = []
