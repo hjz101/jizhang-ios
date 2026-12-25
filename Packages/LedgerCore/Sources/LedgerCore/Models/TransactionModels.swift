@@ -50,6 +50,7 @@ public struct Transaction: Codable, FetchableRecord, PersistableRecord, Sendable
     public var categoryID: UUID?
     public var merchant: String?
     public var note: String?
+    public var spendIntent: SpendIntent?
     public var tagsJSON: String?
     public var parentTransactionID: UUID?
     public var parentSplitID: UUID?
@@ -88,6 +89,7 @@ public struct Transaction: Codable, FetchableRecord, PersistableRecord, Sendable
         categoryID: UUID? = nil,
         merchant: String? = nil,
         note: String? = nil,
+        spendIntent: SpendIntent? = nil,
         tagsJSON: String? = nil,
         parentTransactionID: UUID? = nil,
         parentSplitID: UUID? = nil,
@@ -125,6 +127,7 @@ public struct Transaction: Codable, FetchableRecord, PersistableRecord, Sendable
         self.categoryID = categoryID
         self.merchant = merchant
         self.note = note
+        self.spendIntent = spendIntent
         self.tagsJSON = tagsJSON
         self.parentTransactionID = parentTransactionID
         self.parentSplitID = parentSplitID
@@ -164,6 +167,7 @@ public struct Transaction: Codable, FetchableRecord, PersistableRecord, Sendable
         case categoryID = "category_id"
         case merchant
         case note
+        case spendIntent = "spend_intent"
         case tagsJSON = "tags_json"
         case parentTransactionID = "parent_transaction_id"
         case parentSplitID = "parent_split_id"
@@ -434,6 +438,7 @@ public struct CreateExpenseInput: Sendable, Equatable {
     public let occurredAtMs: Int64
     public let merchant: String?
     public let note: String?
+    public let spendIntent: SpendIntent?
     public let tagsJSON: String?
     public let actorID: UUID
 
@@ -447,6 +452,7 @@ public struct CreateExpenseInput: Sendable, Equatable {
         occurredAtMs: Int64,
         merchant: String? = nil,
         note: String? = nil,
+        spendIntent: SpendIntent? = nil,
         tagsJSON: String? = nil,
         actorID: UUID
     ) {
@@ -459,6 +465,7 @@ public struct CreateExpenseInput: Sendable, Equatable {
         self.occurredAtMs = occurredAtMs
         self.merchant = merchant
         self.note = note
+        self.spendIntent = spendIntent
         self.tagsJSON = tagsJSON
         self.actorID = actorID
     }
@@ -608,6 +615,7 @@ public struct UpdateTransactionInput: Sendable, Equatable {
     public let categoryID: UUID?
     public let merchant: String?
     public let note: String?
+    public let spendIntent: SpendIntent?
     public let reimbursableMinor: Int64
     public let splits: [SplitInput]
     public let allowOverRefund: Bool
@@ -623,6 +631,7 @@ public struct UpdateTransactionInput: Sendable, Equatable {
         categoryID: UUID? = nil,
         merchant: String? = nil,
         note: String? = nil,
+        spendIntent: SpendIntent? = nil,
         reimbursableMinor: Int64 = 0,
         splits: [SplitInput] = [],
         allowOverRefund: Bool = false,
@@ -637,6 +646,7 @@ public struct UpdateTransactionInput: Sendable, Equatable {
         self.categoryID = categoryID
         self.merchant = merchant
         self.note = note
+        self.spendIntent = spendIntent
         self.reimbursableMinor = reimbursableMinor
         self.splits = splits
         self.allowOverRefund = allowOverRefund

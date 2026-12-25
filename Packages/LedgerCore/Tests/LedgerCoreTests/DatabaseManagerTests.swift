@@ -382,8 +382,13 @@ import Testing
         "v2_external_unique_per_ledger",
         "v3_phase2_inbox_and_column_templates",
         "v4_recurring_anchor_day",
-        "v5_work_hours_ledger"
+        "v5_work_hours_ledger",
+        "v6_intent_tags_and_regret_reviews"
     ])
+    let txColumns = try upgraded.reader.read { db in
+        try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('transactions')")
+    }
+    #expect(txColumns.contains("spend_intent"))
     let recurringColumns = try upgraded.reader.read { db in
         try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('recurring_rules')")
     }

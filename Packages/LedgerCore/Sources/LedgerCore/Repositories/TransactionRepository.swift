@@ -53,6 +53,7 @@ public struct TransactionRepository: Sendable {
             categoryID: input.categoryID,
             merchant: input.merchant,
             note: input.note,
+            spendIntent: input.spendIntent,
             tagsJSON: input.tagsJSON,
             reimbursableMinor: resolvedReimbursable,
             reimbursementStatus: resolvedReimbursable > 0 ? ReimbursementStatus.pending : ReimbursementStatus.none,
@@ -867,6 +868,7 @@ public struct TransactionRepository: Sendable {
                     tx.occurredAt = input.occurredAtMs
                     tx.merchant = input.merchant
                     tx.note = input.note
+                    tx.spendIntent = input.spendIntent
                 } else {
                     let account = try fetchActiveAccount(in: db, ledgerID: tx.ledgerID, accountID: input.accountID)
                     let existingSplitCategoryIDs = Set(existingSplits.map(\.categoryID))
@@ -940,6 +942,7 @@ public struct TransactionRepository: Sendable {
                     tx.categoryID = input.categoryID
                     tx.merchant = input.merchant
                     tx.note = input.note
+                    tx.spendIntent = input.spendIntent
                     tx.reimbursableMinor = resolvedReimbursable
                     tx.isSplit = isSplit
                     tx.reimbursementStatus = computeReimbursementStatus(

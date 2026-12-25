@@ -859,6 +859,40 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        // Phase 5 (Cut 2): optional spend_intent on transactions + strictly local-only spend_reflections table.
+        migrator.registerMigration("v6_intent_tags_and_regret_reviews") { db in
+            try db.execute(sql: """
+                ALTER TABLE transactions
+                ADD COLUMN spend_intent TEXT NULL
+                CHECK (
+                    spend_intent IS NULL
+                    OR spend_intent IN ('essential', 'joy', 'impulse', 'social')
+                );
+
+                CREATE TABLE spend_reflections (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    transaction_id TEXT NOT NULL REFERENCES transactions(id),
+                    verdict TEXT NULL CHECK (
+                        verdict IS NULL
+                        OR verdict IN ('worth_it', 'neutral', 'regret')
+                    ),
+                    due_at INTEGER NOT NULL,
+                    reviewed_at INTEGER NULL,
+                    is_dismissed INTEGER NOT NULL DEFAULT 0 CHECK (is_dismissed IN (0, 1)),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE UNIQUE INDEX idx_spend_reflections_tx_unique
+                    ON spend_reflections(transaction_id);
+
+                CREATE INDEX idx_spend_reflections_ledger_due
+                    ON spend_reflections(ledger_id, verdict, is_dismissed, due_at);
+                """)
+        }
+
         return migrator
     }
 }

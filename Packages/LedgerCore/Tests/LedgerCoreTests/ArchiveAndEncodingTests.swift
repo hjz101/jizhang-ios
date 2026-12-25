@@ -140,8 +140,11 @@ private func makeRawStoreZip(
         "v2_external_unique_per_ledger",
         "v3_phase2_inbox_and_column_templates",
         "v4_recurring_anchor_day",
-        "v5_work_hours_ledger"
+        "v5_work_hours_ledger",
+        "v6_intent_tags_and_regret_reviews"
     ])
+    #expect(upgradedInfo.tables.contains("spend_reflections"))
+    #expect(upgradedInfo.indexes.contains("idx_spend_reflections_tx_unique"))
     #expect(upgradedInfo.tables.contains("pending_inbox_items"))
     #expect(upgradedInfo.tables.contains("bank_mapping_templates"))
     #expect(upgradedInfo.indexes.contains("idx_pending_inbox_ledger_status"))

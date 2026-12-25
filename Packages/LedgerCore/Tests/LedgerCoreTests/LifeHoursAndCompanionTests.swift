@@ -166,4 +166,171 @@ struct LifeHoursAndCompanionTests {
         #expect(allocation.savedLifeMinutes == 2_880)
         #expect(allocation.items.contains(where: { $0.isSavings && $0.lifeMinutes == 2_880 }))
     }
+
+    @Test("SpendIntent persists & SpendReflectionRepository tracks 7-day due/verdict/late-night stats without sync_outbox leakage")
+    func spendIntentAndSevenDayReflections() throws {
+        let cal = Self.makeGregorianUTC()
+        let db = try DatabaseManager.inMemory()
+        let actorID = UUID()
+        let ledgerRepo = LedgerRepository(database: db)
+        let ledger = try ledgerRepo.createLedger(name: "个人账本", kind: .personal, ownerID: actorID)
+        let accountRepo = AccountRepository(database: db)
+        let txRepo = TransactionRepository(database: db)
+        let reflectionRepo = SpendReflectionRepository(database: db, calendar: cal)
+
+        let categories = try ledgerRepo.listCategories(ledgerID: ledger.id, direction: .expense)
+        let shopping = try #require(categories.first(where: { $0.name == "购物" }) ?? categories.first)
+        let bank = try accountRepo.createAccount(
+            CreateAccountInput(
+                ledgerID: ledger.id,
+                name: "建行储蓄卡",
+                type: .debitCard,
+                initialBalanceMinor: 500_000,
+                actorID: actorID
+            )
+        )
+
+        // 1. Small essential expense (¥50) -> NOT enqueued
+        let smallEssential = try txRepo.createExpense(
+            CreateExpenseInput(
+                ledgerID: ledger.id,
+                accountID: bank.id,
+                categoryID: shopping.id,
+                amountMinor: 5_000,
+                occurredAtMs: Self.makeMs(year: 2026, month: 6, day: 1, hour: 10),
+                merchant: "超市",
+                spendIntent: .essential,
+                actorID: actorID
+            )
+        )
+        #expect(smallEssential.transaction.spendIntent == .essential)
+        #expect(try reflectionRepo.enqueueIfEligible(transactionID: smallEssential.id) == nil)
+
+        // 2. Late-night impulse expense (¥120 at 23:00 on June 1) -> auto-enqueued due June 8 23:00
+        let impulseTx = try txRepo.createExpense(
+            CreateExpenseInput(
+                ledgerID: ledger.id,
+                accountID: bank.id,
+                categoryID: shopping.id,
+                amountMinor: 12_000,
+                occurredAtMs: Self.makeMs(year: 2026, month: 6, day: 1, hour: 23),
+                merchant: "深夜直播间",
+                spendIntent: .impulse,
+                actorID: actorID
+            )
+        )
+        let impulseReflection = try #require(try reflectionRepo.enqueueIfEligible(transactionID: impulseTx.id))
+        #expect(impulseReflection.dueAt == impulseTx.transaction.occurredAt + SpendReflectionRepository.reflectionDelayMs)
+
+        // 3. Large joy expense (¥500 on June 2) -> auto-enqueued due June 9
+        let largeJoyTx = try txRepo.createExpense(
+            CreateExpenseInput(
+                ledgerID: ledger.id,
+                accountID: bank.id,
+                categoryID: shopping.id,
+                amountMinor: 50_000,
+                occurredAtMs: Self.makeMs(year: 2026, month: 6, day: 2, hour: 15),
+                merchant: "降噪耳机",
+                spendIntent: .joy,
+                actorID: actorID
+            )
+        )
+        _ = try #require(try reflectionRepo.enqueueIfEligible(transactionID: largeJoyTx.id))
+
+        // Before June 8: 0 due, 2 upcoming
+        let asOfJune5 = Self.makeMs(year: 2026, month: 6, day: 5, hour: 12)
+        #expect(try reflectionRepo.listDueReflections(ledgerID: ledger.id, asOfMs: asOfJune5).isEmpty)
+        #expect(try reflectionRepo.listUpcomingReflections(ledgerID: ledger.id, afterMs: asOfJune5).count == 2)
+
+        // On June 10: both due
+        let asOfJune10 = Self.makeMs(year: 2026, month: 6, day: 10, hour: 12)
+        let dueItems = try reflectionRepo.listDueReflections(ledgerID: ledger.id, asOfMs: asOfJune10)
+        #expect(dueItems.count == 2)
+
+        let outboxCountBefore = try db.reader.read { rawDB in
+            try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM sync_outbox") ?? 0
+        }
+
+        // Submit verdicts: impulse -> regret, largeJoy -> worthIt
+        _ = try reflectionRepo.submitVerdict(transactionID: impulseTx.id, verdict: .regret, note: "完全没用上")
+        _ = try reflectionRepo.submitVerdict(transactionID: largeJoyTx.id, verdict: .worthIt, note: "通勤真香")
+
+        let outboxCountAfter = try db.reader.read { rawDB in
+            try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM sync_outbox") ?? 0
+        }
+        // Strictly local-only: reflections NEVER write to sync_outbox!
+        #expect(outboxCountAfter == outboxCountBefore)
+
+        let summary = try reflectionRepo.summary(ledgerID: ledger.id, asOfMs: asOfJune10, year: 2026, month: 6)
+        #expect(summary.worthItCount == 1)
+        #expect(summary.regretCount == 1)
+        #expect(summary.pendingDueCount == 0)
+        #expect(summary.regretTotalMinor == 12_000)
+        #expect(summary.worthItTopItems.first?.title == "降噪耳机")
+        #expect(summary.regretTopItems.first?.title == "深夜直播间")
+        #expect(summary.lateNightImpulseCount == 1)
+        #expect(summary.lateNightImpulseMinor == 12_000)
+        #expect(summary.regretStatsByIntent.first(where: { $0.intent == .impulse })?.regretCount == 1)
+
+        // Update spendIntent via updateTransaction
+        let updated = try txRepo.updateTransaction(
+            UpdateTransactionInput(
+                transactionID: smallEssential.id,
+                amountMinor: 5_000,
+                occurredAtMs: smallEssential.transaction.occurredAt,
+                accountID: bank.id,
+                categoryID: shopping.id,
+                merchant: "超市",
+                note: "改标签",
+                spendIntent: .social,
+                actorID: actorID
+            )
+        )
+        #expect(updated.transaction.spendIntent == .social)
+    }
+
+    @Test("CompanionCommentaryEngine generates offline 3-persona responses with zero network by default")
+    func companionOfflinePersonasAndZeroNetwork() async {
+        let cal = Self.makeGregorianUTC()
+        let engine = CompanionCommentaryEngine(calendar: cal)
+        let lateNightMs = Self.makeMs(year: 2026, month: 6, day: 1, hour: 23)
+
+        final class ForbiddenTransport: HTTPTransport, @unchecked Sendable {
+            func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                Issue.record("Network transport must NEVER be called when BYOK is disabled")
+                throw URLError(.cancelled)
+            }
+        }
+
+        let forbidden = ForbiddenTransport()
+        for persona in CompanionPersona.allCases {
+            let remark = await engine.commentOnExpense(
+                persona: persona,
+                amountMinor: 45_000,
+                merchant: "潮玩手办",
+                spendIntent: .impulse,
+                occurredAtMs: lateNightMs,
+                lifeMinutes: 270,
+                todayRemainingMinor: -12_000,
+                useOnDeviceAI: false,
+                byokConfiguration: .defaultValue,
+                httpTransport: forbidden
+            )
+            #expect(remark.persona == persona)
+            #expect(remark.tier == .tier1Rules)
+            #expect(!remark.headline.isEmpty)
+            #expect(!remark.message.isEmpty)
+
+            let workRemark = engine.commentOnWorkLog(
+                persona: persona,
+                regularMinutes: 480,
+                overtimeMinutes: 180,
+                isRestDay: false,
+                actualHourlyRateMinor: 10_000,
+                isBreakevenReached: true
+            )
+            #expect(workRemark.persona == persona)
+            #expect(!workRemark.message.isEmpty)
+        }
+    }
 }
