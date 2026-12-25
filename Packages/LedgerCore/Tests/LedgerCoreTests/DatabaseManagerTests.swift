@@ -378,6 +378,7 @@ import Testing
         try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
     }
     #expect(upgradedMigrations == [
+        "v10_wealth_engine",
         "v1_initial_schema",
         "v2_external_unique_per_ledger",
         "v3_phase2_inbox_and_column_templates",

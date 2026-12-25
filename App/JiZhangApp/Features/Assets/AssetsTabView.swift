@@ -15,6 +15,7 @@ struct AssetsTabView: View {
     @State private var creditCardSummaries: [UUID: CreditCardCycleSummary] = [:]
     @State private var pendingReimbursementCount: Int = 0
     @State private var installmentSummary: InstallmentSummary?
+    @State private var wealthPanorama: WealthPanoramaSummary?
     @State private var errorMessage: String?
 
     @State private var showAccountForm = false
@@ -78,6 +79,7 @@ struct AssetsTabView: View {
                                 netWorthTrendCard
                             }
                             pendingReceivablesCard(netWorthSummary.pendingReceivableMinor)
+                            wealthPanoramaEntryCard
                             installmentsEntryCard
                         }
 
@@ -532,6 +534,46 @@ struct AssetsTabView: View {
                     .font(.subheadline.weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(amountMinor > 0 ? .orange : .secondary)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .liquidGlassTintedCard(tint: tint, padding: 14, cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var wealthPanoramaEntryCard: some View {
+        let market = wealthPanorama?.investmentMarketMinor ?? 0
+        let loanDebt = wealthPanorama?.loanLiabilityMinor ?? 0
+        let tint: Color = (market > 0 || loanDebt > 0) ? .teal : .secondary
+
+        return NavigationLink {
+            WealthPanoramaView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "chart.line.uptrend.xyaxis.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(tint.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("财富全景 · 持仓 / 房贷 / 净资产")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(
+                        (market > 0 || loanDebt > 0)
+                            ? "持仓 \(environment.maskedMoney(market, currencyCode: currencyCode)) · 贷款 \(environment.maskedMoney(loanDebt, currencyCode: currencyCode))"
+                            : "管理股票/ETF/基金/黄金定投、房贷提前还款模拟与净资产曲线"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+
+                Spacer()
 
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -1057,6 +1099,7 @@ struct AssetsTabView: View {
                 primaryWorkTodayLog = nil
             }
             installmentSummary = try? environment.installmentPlanRepository.summary(ledgerID: ledgerID)
+            wealthPanorama = try? environment.wealthRepository.wealthPanorama(ledgerID: ledgerID)
             errorMessage = nil
         } catch {
             errorMessage = friendlyAppError(error)

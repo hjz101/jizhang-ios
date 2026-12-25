@@ -136,6 +136,7 @@ private func makeRawStoreZip(
         )
     }
     #expect(upgradedInfo.migrations == [
+        "v10_wealth_engine",
         "v1_initial_schema",
         "v2_external_unique_per_ledger",
         "v3_phase2_inbox_and_column_templates",
@@ -146,6 +147,10 @@ private func makeRawStoreZip(
         "v8_power_features",
         "v9_installments"
     ])
+    #expect(upgradedInfo.tables.contains("investment_holdings"))
+    #expect(upgradedInfo.tables.contains("investment_trades"))
+    #expect(upgradedInfo.tables.contains("loan_mortgages"))
+    #expect(upgradedInfo.tables.contains("net_worth_snapshots"))
     #expect(upgradedInfo.tables.contains("installment_plans"))
     #expect(upgradedInfo.tables.contains("saving_goals"))
     #expect(upgradedInfo.tables.contains("saving_goal_contributions"))

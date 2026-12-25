@@ -1021,6 +1021,91 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        // Phase 9 (v2.0 M1): Strictly local-only wealth panorama (holdings, trades, mortgages, daily net-worth snapshots).
+        migrator.registerMigration("v10_wealth_engine") { db in
+            try db.execute(sql: """
+                CREATE TABLE investment_holdings (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    symbol TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    asset_class TEXT NOT NULL CHECK (asset_class IN ('stock', 'etf', 'fund', 'gold', 'bond', 'deposit', 'other')),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    units_micros INTEGER NOT NULL DEFAULT 0 CHECK (units_micros >= 0),
+                    avg_cost_micros INTEGER NOT NULL DEFAULT 0 CHECK (avg_cost_micros >= 0),
+                    latest_price_micros INTEGER NOT NULL DEFAULT 0 CHECK (latest_price_micros >= 0),
+                    realized_pnl_minor INTEGER NOT NULL DEFAULT 0,
+                    total_dividends_minor INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NULL,
+                    is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+                    price_updated_at INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_investment_holdings_ledger_archived
+                    ON investment_holdings(ledger_id, is_archived, created_at);
+
+                CREATE TABLE investment_trades (
+                    id TEXT PRIMARY KEY,
+                    holding_id TEXT NOT NULL REFERENCES investment_holdings(id) ON DELETE CASCADE,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    trade_type TEXT NOT NULL CHECK (trade_type IN ('buy', 'sell', 'dividend', 'dca')),
+                    units_micros INTEGER NOT NULL DEFAULT 0 CHECK (units_micros >= 0),
+                    price_micros INTEGER NOT NULL DEFAULT 0 CHECK (price_micros >= 0),
+                    total_amount_minor INTEGER NOT NULL CHECK (total_amount_minor > 0),
+                    fee_minor INTEGER NOT NULL DEFAULT 0 CHECK (fee_minor >= 0),
+                    occurred_at INTEGER NOT NULL,
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_investment_trades_holding_time
+                    ON investment_trades(holding_id, occurred_at DESC);
+
+                CREATE TABLE loan_mortgages (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    title TEXT NOT NULL,
+                    loan_type TEXT NOT NULL CHECK (loan_type IN ('mortgage_commercial', 'mortgage_provident', 'auto_loan', 'consumer_loan')),
+                    repayment_method TEXT NOT NULL CHECK (repayment_method IN ('equal_installment', 'equal_principal')),
+                    principal_minor INTEGER NOT NULL CHECK (principal_minor > 0),
+                    remaining_principal_minor INTEGER NOT NULL CHECK (remaining_principal_minor >= 0),
+                    annual_rate_bps INTEGER NOT NULL CHECK (annual_rate_bps >= 0 AND annual_rate_bps <= 5000),
+                    total_months INTEGER NOT NULL CHECK (total_months >= 1 AND total_months <= 600),
+                    paid_months INTEGER NOT NULL DEFAULT 0 CHECK (paid_months >= 0),
+                    payment_day INTEGER NOT NULL DEFAULT 15 CHECK (payment_day BETWEEN 1 AND 28),
+                    start_year_month TEXT NOT NULL,
+                    linked_account_id TEXT NULL REFERENCES accounts(id),
+                    is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+                    note TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    CHECK (paid_months <= total_months)
+                );
+
+                CREATE INDEX idx_loan_mortgages_ledger_archived
+                    ON loan_mortgages(ledger_id, is_archived, created_at);
+
+                CREATE TABLE net_worth_snapshots (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    snapshot_date TEXT NOT NULL,
+                    cash_accounts_minor INTEGER NOT NULL DEFAULT 0,
+                    investment_market_minor INTEGER NOT NULL DEFAULT 0,
+                    receivables_minor INTEGER NOT NULL DEFAULT 0,
+                    credit_debt_minor INTEGER NOT NULL DEFAULT 0,
+                    loan_liability_minor INTEGER NOT NULL DEFAULT 0,
+                    net_worth_minor INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    UNIQUE(ledger_id, snapshot_date)
+                );
+
+                CREATE INDEX idx_net_worth_snapshots_ledger_date
+                    ON net_worth_snapshots(ledger_id, snapshot_date ASC);
+                """)
+        }
+
         return migrator
     }
 }
