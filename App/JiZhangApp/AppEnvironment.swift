@@ -35,6 +35,7 @@ final class AppEnvironment {
         nonisolated static let billReminderDaysBefore = "jizhang.app.billReminderDaysBefore"
         nonisolated static let clipboardDetectionEnabled = "jizhang.app.clipboardDetectionEnabled"
         nonisolated static let hasCompletedOnboarding = "jizhang.app.hasCompletedOnboarding"
+        nonisolated static let cloudSyncConfiguration = "jizhang.app.cloudSyncConfiguration"
     }
 
     private let userDefaults: UserDefaults
@@ -46,6 +47,7 @@ final class AppEnvironment {
     let attachmentsDirectoryURL: URL
     let externalBackupCoordinator: ExternalBackupCoordinator
     let secretStore: any SecretStore
+    let syncSecretStore: any SecretStore
 
     private(set) var localUserID: UUID
     var activeLedgerID: UUID {
@@ -77,6 +79,13 @@ final class AppEnvironment {
         didSet {
             if let data = try? JSONEncoder().encode(byokConfiguration) {
                 userDefaults.set(data, forKey: Keys.byokConfiguration)
+            }
+        }
+    }
+    var cloudSyncConfiguration: CloudSyncConfiguration {
+        didSet {
+            if let data = try? JSONEncoder().encode(cloudSyncConfiguration) {
+                userDefaults.set(data, forKey: Keys.cloudSyncConfiguration)
             }
         }
     }
@@ -251,10 +260,15 @@ final class AppEnvironment {
 
     init(
         userDefaults: UserDefaults = .standard,
-        secretStore: any SecretStore = KeychainSecretStore()
+        secretStore: any SecretStore = KeychainSecretStore(),
+        syncSecretStore: any SecretStore = KeychainSecretStore(
+            service: "com.local.jizhang.sync",
+            account: "sync_token"
+        )
     ) throws {
         self.userDefaults = userDefaults
         self.secretStore = secretStore
+        self.syncSecretStore = syncSecretStore
 
         let paths = try Self.sharedDatabasePaths()
         self.databaseURL = paths.databaseURL
@@ -279,6 +293,12 @@ final class AppEnvironment {
             .flatMap(AppAppearanceMode.init(rawValue:)) ?? .system
         self.useOnDeviceAI = Self.readUseOnDeviceAI(from: userDefaults)
         self.byokConfiguration = Self.readBYOKConfiguration(from: userDefaults)
+        let loadedSyncConfig = Self.readCloudSyncConfiguration(from: userDefaults)
+        self.cloudSyncConfiguration = loadedSyncConfig
+        if userDefaults.data(forKey: Keys.cloudSyncConfiguration) == nil,
+           let encoded = try? JSONEncoder().encode(loadedSyncConfig) {
+            userDefaults.set(encoded, forKey: Keys.cloudSyncConfiguration)
+        }
         self.workReminderEnabled = userDefaults.bool(forKey: Keys.workReminderEnabled)
         self.workReminderHour = Self.readClampedInt(
             from: userDefaults,
@@ -585,6 +605,43 @@ final class AppEnvironment {
             return .defaultValue
         }
         return decoded
+    }
+
+    nonisolated private static func readCloudSyncConfiguration(from userDefaults: UserDefaults) -> CloudSyncConfiguration {
+        guard let data = userDefaults.data(forKey: Keys.cloudSyncConfiguration),
+              let decoded = try? JSONDecoder().decode(CloudSyncConfiguration.self, from: data) else {
+            return CloudSyncConfiguration(deviceID: UUID().uuidString)
+        }
+        return decoded
+    }
+
+    func saveSyncAuthToken(_ token: String) throws {
+        try syncSecretStore.saveAPIKey(token)
+    }
+
+    func hasSyncAuthToken() -> Bool {
+        guard let existing = try? syncSecretStore.loadAPIKey() else { return false }
+        return !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func clearSyncAuthToken() throws {
+        try syncSecretStore.deleteAPIKey()
+    }
+
+    func makeHTTPSyncAdapter(configuration override: CloudSyncConfiguration? = nil) -> HTTPSyncAdapter {
+        HTTPSyncAdapter(
+            configuration: override ?? cloudSyncConfiguration,
+            secretStore: syncSecretStore,
+            httpTransport: URLSessionHTTPTransport()
+        )
+    }
+
+    func makeBYOKVisionReceiptParser() -> BYOKVisionReceiptParser {
+        BYOKVisionReceiptParser(
+            configuration: byokConfiguration,
+            secretStore: secretStore,
+            httpTransport: URLSessionHTTPTransport()
+        )
     }
 
     nonisolated private static func readClampedInt(

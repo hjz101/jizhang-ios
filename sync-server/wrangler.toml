@@ -1,0 +1,8 @@
+name = "jizhang-sync-relay"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "SYNC_DB"
+database_name = "jizhang-sync-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

@@ -1,5 +1,12 @@
 import LedgerCore
 import SwiftUI
+import UIKit
+
+private struct CoupleSyncInvitePayload: Codable {
+    let baseURL: String
+    let roomCode: String
+    let sharedLedgerID: String
+}
 
 struct SyncStatusView: View {
     @Environment(AppEnvironment.self) private var environment
@@ -21,7 +28,19 @@ struct SyncStatusView: View {
     @State private var selfCheckGeneration: Int = 0
     @State private var selfCheckTask: Task<Void, Never>?
 
-    private static let adapterID = LocalOnlySyncAdapter().adapterID
+    @State private var cloudEnabled = false
+    @State private var cloudBaseURL = ""
+    @State private var cloudRoomCode = ""
+    @State private var cloudSharedLedgerID = ""
+    @State private var tokenInput = ""
+    @State private var hasSavedToken = false
+    @State private var isCloudSyncing = false
+    @State private var isTestingHealth = false
+    @State private var lastSyncDetail: String?
+
+    private var activeAdapterID: String {
+        environment.cloudSyncConfiguration.isEnabled ? "http_cloud_relay" : LocalOnlySyncAdapter().adapterID
+    }
 
     private static let timestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -37,6 +56,8 @@ struct SyncStatusView: View {
             ScrollView {
                 LazyVStack(spacing: 14) {
                     statusOverviewCard
+
+                    cloudSyncCard
 
                     if let statusMessage {
                         feedbackBanner(text: statusMessage, icon: "checkmark.circle.fill", tint: environment.themeAccent.incomeColor(for: colorScheme))
@@ -58,6 +79,7 @@ struct SyncStatusView: View {
         .navigationTitle("同步状态与冲突中心")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(environment.activeLedgerID)-\(environment.refreshToken)") {
+            loadCloudConfigDraft()
             reloadState()
         }
         .onChange(of: showResolvedConflicts) { _, _ in
@@ -117,7 +139,9 @@ struct SyncStatusView: View {
                 VStack(spacing: 10) {
                     statusRow(
                         label: "同步适配器",
-                        value: "LocalOnlySyncAdapter · 100% 本地离线，零网络请求",
+                        value: environment.cloudSyncConfiguration.isEnabled
+                            ? "HTTPSyncAdapter · 自建云端中继（已开启）"
+                            : "LocalOnlySyncAdapter · 100% 本地离线，零网络请求",
                         monospaced: false
                     )
                     statusRow(
@@ -146,7 +170,220 @@ struct SyncStatusView: View {
                     )
                 }
 
-                Text("当前构建未启用 CloudKit、iCloud 容器、App Groups 或 APNs；所有数据写入仅在本地 SQLite 与 sync_outbox 中留痕。")
+                Text("当前构建未启用 CloudKit、iCloud 容器、App Groups 或 APNs；默认 100% 本地离线，开启下方自建云端中继后仅同步允许列表中的账本与交易表。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .cardContainerStyle(padding: 16, cornerRadius: 22)
+        }
+    }
+
+    private var cloudSyncCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            GlassSectionHeader(
+                title: "云端同步与情侣共享",
+                trailing: cloudEnabled ? "已开启" : "未开启"
+            )
+
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("启用云端双向同步（Cloudflare Workers / 自建中继）", isOn: $cloudEnabled)
+                    .font(.subheadline.weight(.medium))
+                    .tint(accent)
+                    .onChange(of: cloudEnabled) { _, _ in
+                        persistCloudConfigDraft()
+                        reloadState()
+                    }
+
+                Divider().opacity(0.45)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("中继服务地址（HTTPS 或局域网 HTTP）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("https://jizhang-sync.yourname.workers.dev", text: $cloudBaseURL)
+                        .font(.subheadline.monospaced())
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.06)))
+                        .onChange(of: cloudBaseURL) { _, _ in persistCloudConfigDraft() }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("同步空间 / 情侣邀请码")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        TextField("例如 COUPLE-8848", text: $cloudRoomCode)
+                            .font(.subheadline.monospaced())
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.06)))
+                            .onChange(of: cloudRoomCode) { _, _ in persistCloudConfigDraft() }
+
+                        Button("随机生成") {
+                            let suffix = String(UUID().uuidString.prefix(6)).uppercased()
+                            cloudRoomCode = "JZ-\(suffix)"
+                            persistCloudConfigDraft()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accent.opacity(0.14)))
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("访问令牌 Token（加密存系统钥匙串）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if hasSavedToken {
+                            Text("钥匙串已保存")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(incomeColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(incomeColor.opacity(0.14)))
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        SecureField(hasSavedToken ? "输入新 Token 以覆盖" : "与后端 SYNC_AUTH_TOKEN 一致", text: $tokenInput)
+                            .font(.subheadline.monospaced())
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.06)))
+
+                        Button("保存") {
+                            saveToken()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accent))
+                        .buttonStyle(.plain)
+                        .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        if hasSavedToken {
+                            Button("清除") {
+                                clearToken()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.red.opacity(0.12)))
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if !cloudSharedLedgerID.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.2.fill")
+                            .font(.caption)
+                            .foregroundStyle(.pink)
+                        Text("伴侣共享账本 ID：\(cloudSharedLedgerID.prefix(8))…")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("清除") {
+                            cloudSharedLedgerID = ""
+                            persistCloudConfigDraft()
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        copyCoupleInvite()
+                    } label: {
+                        Label("复制邀请配置", systemImage: "doc.on.doc")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accent.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        pasteCoupleInvite()
+                    } label: {
+                        Label("粘贴伴侣邀请", systemImage: "arrow.down.doc")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accent.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        runHealthCheck()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isTestingHealth {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "antenna.radiowaves.left.and.right")
+                            }
+                            Text("测试连通")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accent)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                        .background(Capsule().fill(accent.opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isTestingHealth || isCloudSyncing || cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button {
+                        runCloudSyncNow()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isCloudSyncing {
+                                ProgressView().tint(.white).controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                            }
+                            Text(cloudSharedLedgerID.isEmpty ? "立即双向同步" : "拉取并同步共享账本")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                        .background(Capsule().fill(cloudEnabled ? accent : Color.secondary.opacity(0.35)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!cloudEnabled || isCloudSyncing || isTestingHealth)
+                }
+
+                if let lastSyncDetail {
+                    Text(lastSyncDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text("隐私边界：工资单、工时记录、愿望冷静期、存钱目标与凭证原图永不写入同步队列。后端免费部署脚本位于项目 sync-server/ 目录（Cloudflare Workers + D1）。邀请配置不含 Token，请单独告知伴侣。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -508,7 +745,7 @@ struct SyncStatusView: View {
             }
 
             let outbox = try environment.syncEngine.pendingOutboxCount(ledgerID: resolvedLedgerID)
-            let cursor = try environment.syncEngine.lastCursor(ledgerID: resolvedLedgerID, adapterID: Self.adapterID)
+            let cursor = try environment.syncEngine.lastCursor(ledgerID: resolvedLedgerID, adapterID: activeAdapterID)
             let unresolved = try environment.syncEngine.listConflicts(ledgerID: resolvedLedgerID, includeResolved: false)
             let displayed = showResolvedConflicts
                 ? try environment.syncEngine.listConflicts(ledgerID: resolvedLedgerID, includeResolved: true)
@@ -597,6 +834,143 @@ struct SyncStatusView: View {
         selfCheckTask = nil
         selfCheckGeneration &+= 1
         isRunningSelfCheck = false
+    }
+
+    private func loadCloudConfigDraft() {
+        let cfg = environment.cloudSyncConfiguration
+        cloudEnabled = cfg.isEnabled
+        cloudBaseURL = cfg.baseURL
+        cloudRoomCode = cfg.roomCode
+        cloudSharedLedgerID = cfg.sharedLedgerID
+        hasSavedToken = environment.hasSyncAuthToken()
+    }
+
+    private func persistCloudConfigDraft() {
+        var updated = environment.cloudSyncConfiguration
+        updated.isEnabled = cloudEnabled
+        updated.baseURL = cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.roomCode = cloudRoomCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.sharedLedgerID = cloudSharedLedgerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        environment.cloudSyncConfiguration = updated
+    }
+
+    private func saveToken() {
+        let trimmed = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            try environment.saveSyncAuthToken(trimmed)
+            tokenInput = ""
+            hasSavedToken = true
+            errorMessage = nil
+            statusMessage = "同步令牌已加密写入系统钥匙串。"
+        } catch {
+            errorMessage = friendlyAppError(error)
+        }
+    }
+
+    private func clearToken() {
+        do {
+            try environment.clearSyncAuthToken()
+            tokenInput = ""
+            hasSavedToken = false
+            statusMessage = "已从系统钥匙串清除同步令牌。"
+            errorMessage = nil
+        } catch {
+            errorMessage = friendlyAppError(error)
+        }
+    }
+
+    private func copyCoupleInvite() {
+        persistCloudConfigDraft()
+        let base = cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let room = cloudRoomCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty, !room.isEmpty else {
+            errorMessage = "请先填写中继服务地址和共享空间邀请码。"
+            return
+        }
+        let payload = CoupleSyncInvitePayload(
+            baseURL: base,
+            roomCode: room,
+            sharedLedgerID: environment.activeLedgerID.uuidString
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? encoder.encode(payload),
+              let text = String(data: data, encoding: .utf8) else {
+            return
+        }
+        UIPasteboard.general.string = text
+        errorMessage = nil
+        statusMessage = "已复制当前账本邀请配置（不含 Token）。伴侣点击「粘贴伴侣邀请」并填入同一 Token 即可共享。"
+    }
+
+    private func pasteCoupleInvite() {
+        guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let data = raw.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(CoupleSyncInvitePayload.self, from: data) else {
+            errorMessage = "剪贴板中未检测到有效的邀请配置 JSON。"
+            return
+        }
+        cloudBaseURL = payload.baseURL
+        cloudRoomCode = payload.roomCode
+        cloudSharedLedgerID = payload.sharedLedgerID
+        cloudEnabled = true
+        persistCloudConfigDraft()
+        errorMessage = nil
+        statusMessage = "已导入伴侣邀请配置，请保存同一访问 Token 后点击「拉取并同步共享账本」。"
+        reloadState()
+    }
+
+    private func runHealthCheck() {
+        persistCloudConfigDraft()
+        isTestingHealth = true
+        errorMessage = nil
+        statusMessage = nil
+        let adapter = environment.makeHTTPSyncAdapter()
+        Task {
+            do {
+                let reply = try await adapter.healthCheck()
+                isTestingHealth = false
+                statusMessage = "中继连通正常：\(reply)"
+            } catch {
+                isTestingHealth = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func runCloudSyncNow() {
+        persistCloudConfigDraft()
+        isCloudSyncing = true
+        errorMessage = nil
+        statusMessage = nil
+        let adapter = environment.makeHTTPSyncAdapter()
+        let syncEngine = environment.syncEngine
+        let inviteUUID = UUID(uuidString: cloudSharedLedgerID.trimmingCharacters(in: .whitespacesAndNewlines))
+        let targetLedgerID = inviteUUID ?? environment.activeLedgerID
+
+        Task {
+            do {
+                let summary = try await syncEngine.sync(ledgerID: targetLedgerID, adapter: adapter)
+                if let inviteUUID,
+                   let ledgers = try? environment.ledgerRepository.listLedgers(),
+                   ledgers.contains(where: { $0.id == inviteUUID }) {
+                    environment.activeLedgerID = inviteUUID
+                    cloudSharedLedgerID = ""
+                    persistCloudConfigDraft()
+                }
+                environment.notifyMutation()
+                isCloudSyncing = false
+                let detail = "推送 \(summary.pushedCount) 条 · 拉取 \(summary.pulledCount) 条 · 应用 \(summary.appliedCount) 条 · 冲突 \(summary.conflictCount) 条"
+                lastSyncDetail = "上次云同步（\(Self.formatTimestamp(summary.syncedAt))）：\(detail)"
+                statusMessage = "云端双向同步完成：\(detail)"
+                reloadState()
+            } catch {
+                isCloudSyncing = false
+                errorMessage = error.localizedDescription
+                reloadState()
+            }
+        }
     }
 
     private func resetTransientStateForLedgerSwitch() {

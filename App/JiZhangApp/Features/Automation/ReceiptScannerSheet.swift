@@ -3,6 +3,20 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+private struct VisionSplitDraft: Identifiable, Equatable {
+    let id: UUID
+    var itemName: String
+    var amountText: String
+    var categoryID: UUID?
+
+    init(id: UUID = UUID(), itemName: String, amountText: String, categoryID: UUID?) {
+        self.id = id
+        self.itemName = itemName
+        self.amountText = amountText
+        self.categoryID = categoryID
+    }
+}
+
 struct ReceiptScannerSheet: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
@@ -14,8 +28,10 @@ struct ReceiptScannerSheet: View {
     @State private var showCameraPicker = false
     @State private var capturedImage: UIImage?
     @State private var isRunningOCR = false
+    @State private var isRunningVisionAI = false
     @State private var ocrLines: [String] = []
     @State private var showRawLines = false
+    @State private var splitLines: [VisionSplitDraft] = []
 
     @State private var accounts: [Account] = []
     @State private var expenseCategories: [LedgerCore.Category] = []
@@ -38,10 +54,17 @@ struct ReceiptScannerSheet: View {
     }
 
     private var canSave: Bool {
-        guard !isSaving, !isRunningOCR, selectedAccountID != nil else { return false }
+        guard !isSaving, !isRunningOCR, !isRunningVisionAI, selectedAccountID != nil else { return false }
         let trimmed = amountText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let minor = try? Money.parseMinorUnits(trimmed), minor > 0 else { return false }
         return true
+    }
+
+    private var splitDraftSumMinor: Int64 {
+        splitLines.reduce(Int64(0)) { partial, line in
+            let minor = (try? Money.parseMinorUnits(line.amountText.trimmingCharacters(in: .whitespacesAndNewlines))) ?? 0
+            return partial + max(0, minor)
+        }
     }
 
     var body: some View {
@@ -63,10 +86,10 @@ struct ReceiptScannerSheet: View {
                                 .liquidGlassTintedCard(tint: .red, padding: 12, cornerRadius: 18)
                         }
 
-                        if isRunningOCR {
+                        if isRunningOCR || isRunningVisionAI {
                             HStack(spacing: 10) {
                                 ProgressView()
-                                Text("本地 Vision OCR 识别小票中…")
+                                Text(isRunningVisionAI ? "BYOK 多模态视觉解析长小票并自动拆单中…" : "本地 Vision OCR 识别小票中…")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
@@ -169,6 +192,28 @@ struct ReceiptScannerSheet: View {
                 .buttonStyle(.plain)
             }
 
+            if hasImage {
+                if environment.byokConfiguration.isEnabled {
+                    Button {
+                        runBYOKVisionAnalysis()
+                    } label: {
+                        Label("AI 多模态深度识图 & 自动拆单", systemImage: "sparkles")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(Capsule().fill(Color.purple.gradient))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isRunningOCR || isRunningVisionAI)
+                } else {
+                    Text("提示：在「设置 → AI 智能解析（BYOK）」配置多模态模型（如 gpt-4o-mini / Gemini）后，可一键拆分超市长小票。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
             if !ocrLines.isEmpty {
                 DisclosureGroup("查看 OCR 识别原文（\(ocrLines.count) 行）", isExpanded: $showRawLines) {
                     Text(ocrLines.joined(separator: "\n"))
@@ -257,6 +302,9 @@ struct ReceiptScannerSheet: View {
 
             if kind == .expense {
                 Divider().opacity(0.45)
+                splitLinesEditorSection(accent: accent)
+
+                Divider().opacity(0.45)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("消费意图")
                         .font(.caption)
@@ -297,6 +345,158 @@ struct ReceiptScannerSheet: View {
             }
         }
         .cardContainerStyle(padding: 16, cornerRadius: 22)
+    }
+
+    private func splitLinesEditorSection(accent: Color) -> some View {
+        let totalMinor = (try? Money.parseMinorUnits(amountText.trimmingCharacters(in: .whitespacesAndNewlines))) ?? 0
+        let sumMinor = splitDraftSumMinor
+        let hasMismatch = splitLines.count >= 2 && totalMinor > 0 && sumMinor != totalMinor
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("长小票多分类拆单（可选）")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    splitLines.append(
+                        VisionSplitDraft(
+                            itemName: "子项 \(splitLines.count + 1)",
+                            amountText: "",
+                            categoryID: selectedCategoryID ?? expenseCategories.first?.id
+                        )
+                    )
+                } label: {
+                    Label("添加拆单行", systemImage: "plus.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accent)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if !splitLines.isEmpty {
+                ForEach($splitLines) { $line in
+                    HStack(spacing: 8) {
+                        TextField("商品名", text: $line.itemName)
+                            .font(.caption)
+                            .frame(maxWidth: .infinity)
+
+                        Picker("分类", selection: $line.categoryID) {
+                            ForEach(expenseCategories) { category in
+                                Text(category.name).tag(UUID?.some(category.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+
+                        TextField("0.00", text: $line.amountText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .frame(width: 68)
+
+                        Button {
+                            splitLines.removeAll { $0.id == line.id }
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                                .foregroundStyle(.red.opacity(0.8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+                }
+
+                HStack {
+                    Text("已拆明细合计：\(Money.format(sumMinor, currencyCode: "CNY"))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(hasMismatch ? .orange : .secondary)
+                    Spacer()
+                    if hasMismatch && sumMinor > 0 {
+                        Button("按明细更新总额") {
+                            amountText = plainMinorString(sumMinor)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(accent)
+                    }
+                }
+            }
+        }
+    }
+
+    private func runBYOKVisionAnalysis() {
+        guard let image = capturedImage else { return }
+        isRunningVisionAI = true
+        errorMessage = nil
+        let parser = environment.makeBYOKVisionReceiptParser()
+        let categories = expenseCategories
+
+        Task {
+            let jpegData = await Task.detached(priority: .userInitiated) {
+                Self.downscaleJPEGForVision(image)
+            }.value
+
+            guard let jpegData else {
+                isRunningVisionAI = false
+                errorMessage = "无法编码图片数据。"
+                return
+            }
+
+            let parsed = await parser.parseReceipt(
+                jpegData: jpegData,
+                availableCategories: categories
+            )
+            isRunningVisionAI = false
+
+            guard let parsed else {
+                errorMessage = "AI 视觉解析未返回有效结果，请检查 BYOK 地址、模型是否支持多模态图像输入及 API Key。"
+                return
+            }
+
+            kind = .expense
+            amountText = plainMinorString(parsed.totalAmountMinor)
+            if let m = parsed.merchant, !m.isEmpty {
+                merchant = m
+            }
+            occurredAt = Date(timeIntervalSince1970: TimeInterval(parsed.occurredAtMs) / 1000)
+            if let parsedNote = parsed.note, !parsedNote.isEmpty {
+                note = parsedNote
+            }
+
+            if parsed.splits.count >= 2 {
+                let fallbackCategory = selectedCategoryID ?? expenseCategories.first?.id
+                splitLines = parsed.splits.map { line in
+                    VisionSplitDraft(
+                        itemName: line.itemName,
+                        amountText: plainMinorString(line.amountMinor),
+                        categoryID: line.matchedCategoryID ?? fallbackCategory
+                    )
+                }
+            } else {
+                splitLines = []
+                if let firstCat = parsed.splits.first?.matchedCategoryID {
+                    selectedCategoryID = firstCat
+                }
+            }
+        }
+    }
+
+    private nonisolated static func downscaleJPEGForVision(_ image: UIImage) -> Data? {
+        let maxSide: CGFloat = 1280
+        let size = image.size
+        let longest = max(size.width, size.height)
+        let targetImage: UIImage
+        if longest > maxSide, longest > 0 {
+            let scale = maxSide / longest
+            let newSize = CGSize(width: size.width * scale, height: size.height * scale)
+            let renderer = UIGraphicsImageRenderer(size: newSize)
+            targetImage = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: newSize))
+            }
+        } else {
+            targetImage = image
+        }
+        return targetImage.jpegData(compressionQuality: 0.72)
     }
 
     private func loadContext() {
@@ -410,12 +610,43 @@ struct ReceiptScannerSheet: View {
                 )
                 txID = tx.id
             } else {
+                var builtSplits: [SplitInput] = []
+                if splitLines.count >= 2 {
+                    let fallbackCategory = selectedCategoryID ?? expenseCategories.first?.id
+                    guard let fallbackCategory else {
+                        errorMessage = "拆单入账需要至少一个支出分类。"
+                        return
+                    }
+                    var splitTotal: Int64 = 0
+                    for line in splitLines {
+                        guard let lineMinor = try? Money.parseMinorUnits(line.amountText.trimmingCharacters(in: .whitespacesAndNewlines)),
+                              lineMinor > 0 else {
+                            errorMessage = "请检查拆单明细中的每项金额是否大于 0。"
+                            return
+                        }
+                        let cleanItem = line.itemName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        builtSplits.append(
+                            SplitInput(
+                                categoryID: line.categoryID ?? fallbackCategory,
+                                amountMinor: lineMinor,
+                                note: cleanItem.isEmpty ? nil : cleanItem
+                            )
+                        )
+                        splitTotal += lineMinor
+                    }
+                    guard splitTotal == amountMinor else {
+                        errorMessage = "拆单明细合计（\(Money.format(splitTotal, currencyCode: "CNY"))）与总金额不一致，请点击「按明细更新总额」或调整金额。"
+                        return
+                    }
+                }
+
                 let created = try environment.transactionRepository.createExpense(
                     CreateExpenseInput(
                         ledgerID: environment.activeLedgerID,
                         accountID: accountID,
-                        categoryID: selectedCategoryID,
+                        categoryID: builtSplits.isEmpty ? selectedCategoryID : nil,
                         amountMinor: amountMinor,
+                        splits: builtSplits,
                         occurredAtMs: occurredMs,
                         merchant: cleanMerchant.isEmpty ? nil : cleanMerchant,
                         note: cleanNote.isEmpty ? nil : cleanNote,
