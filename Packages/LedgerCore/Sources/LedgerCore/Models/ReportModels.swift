@@ -425,3 +425,29 @@ public struct SpendIntentBreakdownItem: Sendable, Equatable, Identifiable {
         self.shareRatio = shareRatio
     }
 }
+
+public struct NetWorthTrendPoint: Sendable, Equatable, Identifiable {
+    public var id: String { yearMonth }
+    public let year: Int
+    public let month: Int
+    public let yearMonth: String
+    public let netWorthMinor: Int64
+    public let totalAssetsMinor: Int64
+    public let totalLiabilitiesMinor: Int64
+
+    public init(
+        year: Int,
+        month: Int,
+        yearMonth: String,
+        netWorthMinor: Int64,
+        totalAssetsMinor: Int64,
+        totalLiabilitiesMinor: Int64
+    ) {
+        self.year = year
+        self.month = month
+        self.yearMonth = yearMonth
+        self.netWorthMinor = netWorthMinor
+        self.totalAssetsMinor = totalAssetsMinor
+        self.totalLiabilitiesMinor = totalLiabilitiesMinor
+    }
+}

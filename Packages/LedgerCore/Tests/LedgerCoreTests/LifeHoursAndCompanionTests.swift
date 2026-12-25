@@ -478,4 +478,88 @@ struct LifeHoursAndCompanionTests {
         #expect(juneText.contains("刚需,值回票价"))
         #expect(juneText.contains("冲动,"))
     }
+
+    @Test("NetWorthTrend, WorkLog monthlyTrend, and CoolingWishlist lifecycle without sync_outbox leakage")
+    func netWorthTrendHourlyTrendAndCoolingWishlist() throws {
+        let cal = Self.makeGregorianUTC()
+        let db = try DatabaseManager.inMemory()
+        let actorID = UUID()
+        let ledgerRepo = LedgerRepository(database: db)
+        let ledger = try ledgerRepo.createLedger(name: "个人账本", kind: .personal, ownerID: actorID)
+        let accountRepo = AccountRepository(database: db)
+        let txRepo = TransactionRepository(database: db)
+        let workRepo = WorkLogRepository(database: db)
+        let wishlistRepo = CoolingWishlistRepository(database: db)
+        let insights = InsightsService(database: db, calendar: cal)
+
+        let bank = try accountRepo.createAccount(
+            CreateAccountInput(ledgerID: ledger.id, name: "储蓄卡", type: .debitCard, initialBalanceMinor: 100_000, actorID: actorID)
+        )
+        _ = try txRepo.createIncome(
+            CreateIncomeInput(
+                ledgerID: ledger.id,
+                accountID: bank.id,
+                amountMinor: 50_000,
+                occurredAtMs: Self.makeMs(year: 2026, month: 5, day: 10),
+                actorID: actorID
+            )
+        )
+        _ = try txRepo.createExpense(
+            CreateExpenseInput(
+                ledgerID: ledger.id,
+                accountID: bank.id,
+                amountMinor: 20_000,
+                occurredAtMs: Self.makeMs(year: 2026, month: 6, day: 10),
+                actorID: actorID
+            )
+        )
+
+        let nwTrend = try insights.netWorthTrend(
+            ledgerID: ledger.id,
+            months: 3,
+            referenceDate: Self.makeDate(year: 2026, month: 6, day: 15)
+        )
+        #expect(nwTrend.count == 3)
+        #expect(nwTrend[0].yearMonth == "2026-04" && nwTrend[0].netWorthMinor == 100_000)
+        #expect(nwTrend[1].yearMonth == "2026-05" && nwTrend[1].netWorthMinor == 150_000)
+        #expect(nwTrend[2].yearMonth == "2026-06" && nwTrend[2].netWorthMinor == 130_000)
+
+        // Work hourly trend
+        let profile = try workRepo.createProfile(
+            CreateWorkProfileInput(
+                ledgerID: ledger.id,
+                name: "主业",
+                payMode: .monthly,
+                currencyCode: "CNY",
+                monthlySalaryMinor: 1_000_000,
+                standardMonthlyMinutes: 6_000
+            )
+        )
+        _ = try workRepo.upsertLog(UpsertWorkLogInput(profileID: profile.id, workDate: "2026-06-05", regularMinutes: 480, overtimeMinutes: 120, overtimeMultiplierBps: 0))
+        let workTrend = try workRepo.monthlyTrend(profileID: profile.id, months: 3, referenceYear: 2026, referenceMonth: 6)
+        #expect(workTrend.count == 3)
+        #expect(workTrend.last?.totalWorkedMinutes == 600)
+        #expect(workTrend.last?.totalOvertimeMinutes == 120)
+
+        // Cooling wishlist lifecycle: add + markAvoided must NEVER emit sync_outbox; convertToExpense emits only transaction outbox
+        let outboxBefore = try db.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sync_outbox") ?? 0 }
+        let t0 = Self.makeMs(year: 2026, month: 6, day: 1, hour: 10)
+        let wish1 = try wishlistRepo.addItem(ledgerID: ledger.id, title: "机械键盘", amountMinor: 69_900, coolingHours: 72, nowMs: t0)
+        let wish2 = try wishlistRepo.addItem(ledgerID: ledger.id, title: "咖啡机", amountMinor: 120_000, coolingHours: 72, nowMs: t0)
+        _ = try wishlistRepo.markAvoided(id: wish1.id, nowMs: t0 + 73 * 3600 * 1000)
+
+        let outboxAfterAvoid = try db.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sync_outbox") ?? 0 }
+        #expect(outboxAfterAvoid == outboxBefore)
+
+        let summaryBeforeBuy = try wishlistRepo.summary(ledgerID: ledger.id, asOfMs: t0 + 73 * 3600 * 1000)
+        #expect(summaryBeforeBuy.avoidedCount == 1)
+        #expect(summaryBeforeBuy.avoidedTotalMinor == 69_900)
+        #expect(summaryBeforeBuy.coolingCount == 1)
+        #expect(summaryBeforeBuy.readyCount == 1)
+
+        let converted = try wishlistRepo.convertToExpense(id: wish2.id, accountID: bank.id, spendIntent: .joy, actorID: actorID, occurredAtMs: t0 + 74 * 3600 * 1000)
+        #expect(converted.item.status == .purchased)
+        #expect(converted.item.convertedTransactionID == converted.transaction.id)
+        #expect(converted.transaction.transaction.amountMinor == 120_000)
+    }
 }

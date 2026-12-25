@@ -893,6 +893,31 @@ public final class DatabaseManager: Sendable {
                 """)
         }
 
+        // Phase 6: Strictly local-only 72h cooling wishlist; NEVER written to sync_outbox.
+        migrator.registerMigration("v7_cooling_wishlist") { db in
+            try db.execute(sql: """
+                CREATE TABLE cooling_wishlist_items (
+                    id TEXT PRIMARY KEY,
+                    ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+                    title TEXT NOT NULL,
+                    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+                    currency_code TEXT NOT NULL DEFAULT 'CNY',
+                    category_id TEXT NULL REFERENCES categories(id),
+                    note TEXT NULL,
+                    cooling_hours INTEGER NOT NULL DEFAULT 72 CHECK (cooling_hours >= 1 AND cooling_hours <= 720),
+                    unlock_at INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'cooling' CHECK (status IN ('cooling', 'avoided', 'purchased')),
+                    converted_transaction_id TEXT NULL REFERENCES transactions(id),
+                    resolved_at INTEGER NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX idx_cooling_wishlist_ledger_status
+                    ON cooling_wishlist_items(ledger_id, status, unlock_at);
+                """)
+        }
+
         return migrator
     }
 }

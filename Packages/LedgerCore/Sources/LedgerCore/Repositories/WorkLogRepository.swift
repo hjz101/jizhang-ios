@@ -396,6 +396,70 @@ public struct WorkLogRepository: Sendable {
         }
     }
 
+    public struct MonthlyTrendPoint: Sendable, Equatable, Identifiable {
+        public var id: String { yearMonth }
+        public let year: Int
+        public let month: Int
+        public let yearMonth: String
+        public let standardHourlyRateMinor: Int64
+        public let actualHourlyRateMinor: Int64?
+        public let totalWorkedMinutes: Int
+        public let totalOvertimeMinutes: Int
+
+        public init(
+            year: Int,
+            month: Int,
+            yearMonth: String,
+            standardHourlyRateMinor: Int64,
+            actualHourlyRateMinor: Int64?,
+            totalWorkedMinutes: Int,
+            totalOvertimeMinutes: Int
+        ) {
+            self.year = year
+            self.month = month
+            self.yearMonth = yearMonth
+            self.standardHourlyRateMinor = standardHourlyRateMinor
+            self.actualHourlyRateMinor = actualHourlyRateMinor
+            self.totalWorkedMinutes = totalWorkedMinutes
+            self.totalOvertimeMinutes = totalOvertimeMinutes
+        }
+    }
+
+    public func monthlyTrend(
+        profileID: UUID,
+        months: Int = 6,
+        referenceYear: Int,
+        referenceMonth: Int
+    ) throws -> [MonthlyTrendPoint] {
+        let count = min(max(months, 1), 12)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        guard let anchor = cal.date(from: DateComponents(year: referenceYear, month: referenceMonth, day: 1)) else {
+            return []
+        }
+
+        var points: [MonthlyTrendPoint] = []
+        points.reserveCapacity(count)
+        for offset in stride(from: -(count - 1), through: 0, by: 1) {
+            guard let target = cal.date(byAdding: .month, value: offset, to: anchor) else { continue }
+            let comps = cal.dateComponents([.year, .month], from: target)
+            guard let y = comps.year, let m = comps.month else { continue }
+            let s = try monthlySummary(profileID: profileID, year: y, month: m)
+            points.append(
+                MonthlyTrendPoint(
+                    year: y,
+                    month: m,
+                    yearMonth: String(format: "%04d-%02d", y, m),
+                    standardHourlyRateMinor: s.standardHourlyRateMinor,
+                    actualHourlyRateMinor: s.actualHourlyByNetPayMinor ?? s.actualHourlyByProfileMinor,
+                    totalWorkedMinutes: s.totalLoggedMinutes,
+                    totalOvertimeMinutes: s.totalOvertimeMinutes
+                )
+            )
+        }
+        return points
+    }
+
     public func monthlySummary(profileID: UUID, year: Int, month: Int) throws -> MonthlyWorkSummary {
         guard (1...9999).contains(year), (1...12).contains(month) else {
             throw WorkLogRepositoryError.invalidYearMonth(year: year, month: month)

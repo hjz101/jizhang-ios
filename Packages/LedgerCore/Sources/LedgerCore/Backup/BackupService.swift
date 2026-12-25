@@ -129,6 +129,7 @@ public struct SnapshotExportPayload: Codable, Sendable, Equatable {
     public let workProfiles: [WorkProfile]?
     public let workLogs: [WorkLog]?
     public let spendReflections: [SpendReflection]?
+    public let coolingWishlistItems: [CoolingWishlistItem]?
 
     private enum CodingKeys: String, CodingKey {
         case ledgers
@@ -145,6 +146,7 @@ public struct SnapshotExportPayload: Codable, Sendable, Equatable {
         case workProfiles = "work_profiles"
         case workLogs = "work_logs"
         case spendReflections = "spend_reflections"
+        case coolingWishlistItems = "cooling_wishlist_items"
     }
 }
 
@@ -227,7 +229,8 @@ public enum BackupService {
                     recurringRules: RecurringRuleSnapshot.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
                     workProfiles: WorkProfile.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
                     workLogs: WorkLog.order(Column("work_date").asc, Column("created_at").asc, Column("id").asc).fetchAll(rawDB),
-                    spendReflections: SpendReflection.order(Column("due_at").asc, Column("id").asc).fetchAll(rawDB)
+                    spendReflections: SpendReflection.order(Column("due_at").asc, Column("id").asc).fetchAll(rawDB),
+                    coolingWishlistItems: CoolingWishlistItem.order(Column("created_at").asc, Column("id").asc).fetchAll(rawDB)
                 )
                 let schemaVersion = try fetchAppSchemaVersion(in: rawDB)
                 let ledgerCount = try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM ledgers WHERE deleted_at IS NULL") ?? 0

@@ -342,6 +342,74 @@ public struct InsightsService: Sendable {
         }
     }
 
+    /// Computes monthly end-of-month net worth trajectory for the last `months` months
+    /// inside a single SQLite read snapshot so multi-month rendering stays fast and consistent.
+    public func netWorthTrend(
+        ledgerID: UUID,
+        months: Int = 6,
+        referenceDate: Date = Date()
+    ) throws -> [NetWorthTrendPoint] {
+        let count = min(max(months, 1), 24)
+        let refComps = calendar.dateComponents([.year, .month], from: referenceDate)
+        guard let refYear = refComps.year,
+              let refMonth = refComps.month,
+              let currentMonthStart = calendar.date(from: DateComponents(year: refYear, month: refMonth, day: 1)) else {
+            return []
+        }
+
+        let nowMs = Int64((referenceDate.timeIntervalSince1970 * 1000).rounded())
+        var monthWindows: [(year: Int, month: Int, yearMonth: String, asOfMs: Int64)] = []
+        monthWindows.reserveCapacity(count)
+
+        for offset in stride(from: -(count - 1), through: 0, by: 1) {
+            guard let monthStart = calendar.date(byAdding: .month, value: offset, to: currentMonthStart),
+                  let nextMonthStart = calendar.date(byAdding: .month, value: 1, to: monthStart) else {
+                continue
+            }
+            let comps = calendar.dateComponents([.year, .month], from: monthStart)
+            guard let y = comps.year, let m = comps.month else { continue }
+            let endMs = Int64((nextMonthStart.timeIntervalSince1970 * 1000).rounded()) - 1
+            let asOfMs = offset == 0 ? nowMs : endMs
+            monthWindows.append((y, m, String(format: "%04d-%02d", y, m), asOfMs))
+        }
+
+        return try database.reader.read { db in
+            var points: [NetWorthTrendPoint] = []
+            points.reserveCapacity(monthWindows.count)
+
+            for window in monthWindows {
+                let snapshots = try AccountRepository.listAccountBalances(
+                    in: db,
+                    ledgerID: ledgerID,
+                    asOfMs: window.asOfMs,
+                    includeArchived: true
+                )
+                var totalAssets: Int64 = 0
+                var totalLiabilities: Int64 = 0
+                var netWorth: Int64 = 0
+                for snap in snapshots where snap.account.includeInNetWorth {
+                    netWorth += snap.balanceMinor
+                    if snap.balanceMinor >= 0 {
+                        totalAssets += snap.balanceMinor
+                    } else {
+                        totalLiabilities += -snap.balanceMinor
+                    }
+                }
+                points.append(
+                    NetWorthTrendPoint(
+                        year: window.year,
+                        month: window.month,
+                        yearMonth: window.yearMonth,
+                        netWorthMinor: netWorth,
+                        totalAssetsMinor: totalAssets,
+                        totalLiabilitiesMinor: totalLiabilities
+                    )
+                )
+            }
+            return points
+        }
+    }
+
     public func investmentPnL(
         ledgerID: UUID,
         fromMs: Int64,
