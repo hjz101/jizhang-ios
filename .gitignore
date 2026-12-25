@@ -9,3 +9,5 @@ DerivedData/
 *.moved-aside
 dist/
 *.ipa
+node_modules/
+web-dashboard/public/sql-wasm.wasm
