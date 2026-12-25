@@ -1260,7 +1260,10 @@ struct LedgerTabView: View {
                         actorID: environment.localUserID
                     )
                 )
-                if (try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)) != nil {
+                if (try? environment.spendReflectionRepository.enqueueIfEligible(
+                    transactionID: created.id,
+                    thresholdMinor: environment.reflectionThresholdMinor
+                )) != nil {
                     let env = environment
                     Task {
                         await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)

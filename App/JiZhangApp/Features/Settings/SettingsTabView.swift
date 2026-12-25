@@ -467,6 +467,47 @@ struct SettingsTabView: View {
                         await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: environment)
                     }
                 }
+
+                Divider().opacity(0.55)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("大额自动入队回访阈值")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("≥ \(Money.format(environment.reflectionThresholdMinor, currencyCode: currencyCode))")
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(accent)
+                    }
+                    HStack(spacing: 8) {
+                        ForEach([Int64(10_000), 30_000, 50_000, 100_000], id: \.self) { threshold in
+                            let isSelected = environment.reflectionThresholdMinor == threshold
+                            Button {
+                                withAnimation(.snappy(duration: 0.18)) {
+                                    environment.reflectionThresholdMinor = threshold
+                                }
+                            } label: {
+                                Text("¥\(threshold / 100)")
+                                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(isSelected ? .white : .primary)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 30)
+                                    .background(
+                                        Capsule()
+                                            .fill(
+                                                isSelected
+                                                    ? accent.opacity(0.92)
+                                                    : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
             }
             .cardContainerStyle(padding: 16, cornerRadius: 22)
         }

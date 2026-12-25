@@ -1688,7 +1688,10 @@ struct QuickEntrySheet: View {
                         )
                     )
                 }
-                if (try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: tx.id)) != nil {
+                if (try? environment.spendReflectionRepository.enqueueIfEligible(
+                    transactionID: tx.id,
+                    thresholdMinor: environment.reflectionThresholdMinor
+                )) != nil {
                     let env = environment
                     Task {
                         await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)
@@ -1866,7 +1869,10 @@ struct QuickEntrySheet: View {
                 )
             )
             environment.lastUsedAccountID = accountID
-            let enqueued = try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)
+            let enqueued = try? environment.spendReflectionRepository.enqueueIfEligible(
+                transactionID: created.id,
+                thresholdMinor: environment.reflectionThresholdMinor
+            )
             let capturedIntent = selectedSpendIntent
             let capturedMerchant = merchant.nonEmpty
             let capturedRate = lifeRate

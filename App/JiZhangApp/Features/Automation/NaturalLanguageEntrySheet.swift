@@ -677,7 +677,10 @@ struct NaturalLanguageEntrySheet: View {
                         )
                     )
                     environment.lastUsedAccountID = entry.accountID
-                    if (try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)) != nil {
+                    if (try? environment.spendReflectionRepository.enqueueIfEligible(
+                        transactionID: created.id,
+                        thresholdMinor: environment.reflectionThresholdMinor
+                    )) != nil {
                         enqueuedReflection = true
                     }
                     lastExpenseForCompanion = (entry.amountMinor, merchant, entry.draft.spendIntent, occurredMs)

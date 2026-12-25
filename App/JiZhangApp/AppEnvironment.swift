@@ -27,6 +27,7 @@ final class AppEnvironment {
         nonisolated static let monthlySavingsTargetMinor = "jizhang.app.monthlySavingsTargetMinor"
         nonisolated static let companionPersona = "jizhang.app.companionPersona"
         nonisolated static let reflectionReminderEnabled = "jizhang.app.reflectionReminderEnabled"
+        nonisolated static let reflectionThresholdMinor = "jizhang.app.reflectionThresholdMinor"
         nonisolated static let lastUsedAccountID = "jizhang.app.lastUsedAccountID"
         nonisolated static let isPrivacyMaskEnabled = "jizhang.app.isPrivacyMaskEnabled"
         nonisolated static let isBiometricLockEnabled = "jizhang.app.isBiometricLockEnabled"
@@ -136,6 +137,16 @@ final class AppEnvironment {
             userDefaults.set(reflectionReminderEnabled, forKey: Keys.reflectionReminderEnabled)
         }
     }
+    var reflectionThresholdMinor: Int64 {
+        didSet {
+            let clamped = max(100, reflectionThresholdMinor)
+            if reflectionThresholdMinor != clamped {
+                reflectionThresholdMinor = clamped
+                return
+            }
+            userDefaults.set(clamped, forKey: Keys.reflectionThresholdMinor)
+        }
+    }
     var lastUsedAccountID: UUID? {
         didSet {
             userDefaults.set(lastUsedAccountID?.uuidString, forKey: Keys.lastUsedAccountID)
@@ -195,6 +206,7 @@ final class AppEnvironment {
     private(set) var workLogRepository: WorkLogRepository
     private(set) var lifeHoursService: LifeHoursAndSafeSpendService
     private(set) var spendReflectionRepository: SpendReflectionRepository
+    private(set) var coolingWishlistRepository: CoolingWishlistRepository
     private(set) var companionEngine: CompanionCommentaryEngine
     private(set) var smartEntryCoordinator: SmartEntryCoordinator
 
@@ -271,6 +283,10 @@ final class AppEnvironment {
         } else {
             self.reflectionReminderEnabled = userDefaults.bool(forKey: Keys.reflectionReminderEnabled)
         }
+        let storedThreshold = userDefaults.object(forKey: Keys.reflectionThresholdMinor) as? Int64
+            ?? (userDefaults.object(forKey: Keys.reflectionThresholdMinor) as? NSNumber)?.int64Value
+            ?? SpendReflectionRepository.defaultLargeExpenseThresholdMinor
+        self.reflectionThresholdMinor = max(100, storedThreshold)
         self.lastUsedAccountID = userDefaults.string(forKey: Keys.lastUsedAccountID).flatMap(UUID.init(uuidString:))
         self.isPrivacyMaskEnabled = userDefaults.bool(forKey: Keys.isPrivacyMaskEnabled)
         self.isBiometricLockEnabled = userDefaults.bool(forKey: Keys.isBiometricLockEnabled)
@@ -329,6 +345,7 @@ final class AppEnvironment {
         self.workLogRepository = WorkLogRepository(database: db)
         self.lifeHoursService = LifeHoursAndSafeSpendService(database: db)
         self.spendReflectionRepository = SpendReflectionRepository(database: db)
+        self.coolingWishlistRepository = CoolingWishlistRepository(database: db)
         self.companionEngine = CompanionCommentaryEngine()
         self.smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: db,
@@ -502,6 +519,7 @@ final class AppEnvironment {
         workLogRepository = WorkLogRepository(database: newDB)
         lifeHoursService = LifeHoursAndSafeSpendService(database: newDB)
         spendReflectionRepository = SpendReflectionRepository(database: newDB)
+        coolingWishlistRepository = CoolingWishlistRepository(database: newDB)
         companionEngine = CompanionCommentaryEngine()
         smartEntryCoordinator = Self.makeSmartEntryCoordinator(
             database: newDB,

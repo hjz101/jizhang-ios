@@ -567,7 +567,10 @@ struct TransactionDetailSheet: View {
                         actorID: environment.localUserID
                     )
                 )
-                _ = try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)
+                _ = try? environment.spendReflectionRepository.enqueueIfEligible(
+                    transactionID: created.id,
+                    thresholdMinor: environment.reflectionThresholdMinor
+                )
             case .income:
                 _ = try environment.transactionRepository.createIncome(
                     CreateIncomeInput(

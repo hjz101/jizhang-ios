@@ -132,7 +132,7 @@ struct SpendReflectionView: View {
                     Text(
                         upcomingCount > 0
                             ? "未来队列中还有 \(upcomingCount) 笔冲动或大额消费，满 7 天后会自动提醒你回头打分。"
-                            : "当你标记一笔「冲动」消费，或记录单笔 ≥ ¥300 的个人支出时，7 天后会自动进入回访清单。"
+                            : "当你标记一笔「冲动」消费，或记录单笔 ≥ \(Money.format(environment.reflectionThresholdMinor, currencyCode: currencyCode)) 的个人支出时，7 天后会自动进入回访清单。"
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)

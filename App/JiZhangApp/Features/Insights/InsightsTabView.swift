@@ -27,6 +27,7 @@ struct InsightsTabView: View {
     @State private var annualReview: AnnualReviewSummary?
     @State private var workAllocation: WorkHoursAllocationSummary?
     @State private var reflectionSummary: SpendReflectionSummary?
+    @State private var wishlistSummary: CoolingWishlistSummary?
 
     @State private var selectedDay: DailySpendPoint?
     @State private var showBudgetEditor = false
@@ -86,6 +87,8 @@ struct InsightsTabView: View {
                         workHoursAllocationCard
 
                         spendReflectionOverviewCard
+
+                        coolingWishlistOverviewCard
 
                         if !intentBreakdown.isEmpty {
                             spendIntentBreakdownCard
@@ -346,6 +349,56 @@ struct InsightsTabView: View {
                     valueText: "\(stats.lateNightImpulseCount) 笔",
                     subtitle: "22:00 – 04:00",
                     tint: stats.lateNightImpulseCount > 0 ? .orange : .secondary
+                )
+            }
+        }
+        .cardContainerStyle(padding: 16, cornerRadius: 22)
+    }
+
+    private var coolingWishlistOverviewCard: some View {
+        let accent = environment.themeAccent.accentColor(for: colorScheme)
+        let incomeColor = environment.themeAccent.incomeColor(for: colorScheme)
+        let stats = wishlistSummary ?? CoolingWishlistSummary()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("72h 冷静心愿单", systemImage: "snowflake")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                GlassEffectContainer(spacing: 4) {
+                    NavigationLink {
+                        CoolingWishlistView()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(stats.readyCount > 0 ? "到期 \(stats.readyCount) 件" : "去冷静")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(stats.readyCount > 0 ? incomeColor : accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+            }
+
+            HStack(spacing: 10) {
+                radarMetric(
+                    title: "冷静中",
+                    valueText: "\(stats.coolingCount) 件",
+                    subtitle: stats.readyCount > 0 ? "\(stats.readyCount) 件冷静期已满" : "先放 72h 再决定",
+                    tint: accent
+                )
+
+                radarMetric(
+                    title: "累计拔草省下",
+                    valueText: environment.maskedMoney(stats.avoidedTotalMinor, currencyCode: currencyCode),
+                    subtitle: "成功省下 \(stats.avoidedCount) 笔",
+                    tint: stats.avoidedTotalMinor > 0 ? incomeColor : .secondary
                 )
             }
         }
@@ -1491,6 +1544,7 @@ struct InsightsTabView: View {
                 year: selectedYear,
                 month: selectedMonth
             )
+            wishlistSummary = try? environment.coolingWishlistRepository.summary(ledgerID: ledgerID)
 
             if ledger?.kind == .personal {
                 annualCompensation = try environment.salaryRepository.annualSummary(

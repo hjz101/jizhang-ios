@@ -594,7 +594,10 @@ struct PendingInboxView: View {
                     actorID: environment.localUserID
                 )
                 if item.kind == .expense,
-                   (try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)) != nil {
+                   (try? environment.spendReflectionRepository.enqueueIfEligible(
+                       transactionID: created.id,
+                       thresholdMinor: environment.reflectionThresholdMinor
+                   )) != nil {
                     enqueuedReflection = true
                 }
                 drafts.removeValue(forKey: item.id)
@@ -660,7 +663,10 @@ struct PendingInboxView: View {
                 actorID: environment.localUserID
             )
             if item.kind == .expense,
-               (try? environment.spendReflectionRepository.enqueueIfEligible(transactionID: created.id)) != nil {
+               (try? environment.spendReflectionRepository.enqueueIfEligible(
+                   transactionID: created.id,
+                   thresholdMinor: environment.reflectionThresholdMinor
+               )) != nil {
                 let env = environment
                 Task {
                     await WorkNotificationScheduler.shared.rescheduleReflectionReminders(environment: env)

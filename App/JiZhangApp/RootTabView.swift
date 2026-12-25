@@ -9,6 +9,7 @@ struct RootTabView: View {
     @State private var stagedImportContext: StagedImportContext?
     @State private var workLogLaunchContext: WorkLogLaunchContext?
     @State private var showReflectionsSheet = false
+    @State private var showCoolingWishlistSheet = false
     @State private var showNaturalLanguageSheet = false
     @State private var showPendingInboxSheet = false
     @State private var activeStagedImportURL: URL?
@@ -169,6 +170,11 @@ struct RootTabView: View {
                             } label: {
                                 Label("7 天消费回访", systemImage: "arrow.uturn.left.circle")
                             }
+                            Button {
+                                showCoolingWishlistSheet = true
+                            } label: {
+                                Label("72h 冷静心愿单", systemImage: "snowflake")
+                            }
                         }
                     }
                     .padding(.trailing, 20)
@@ -263,6 +269,18 @@ struct RootTabView: View {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("关闭") {
                                 showReflectionsSheet = false
+                            }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: $showCoolingWishlistSheet) {
+            NavigationStack {
+                CoolingWishlistView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") {
+                                showCoolingWishlistSheet = false
                             }
                         }
                     }
