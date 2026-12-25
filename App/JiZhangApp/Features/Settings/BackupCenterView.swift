@@ -15,6 +15,22 @@ struct BackupCenterView: View {
         case restoreBackup
     }
 
+    private enum CSVExportScope: String, CaseIterable, Identifiable {
+        case allTime
+        case specificMonth
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .allTime: "全部历史"
+            case .specificMonth: "按月导出"
+            }
+        }
+    }
+
+    @State private var csvScope: CSVExportScope = .allTime
+    @State private var csvYear: Int = Calendar(identifier: .gregorian).component(.year, from: Date())
+    @State private var csvMonth: Int = Calendar(identifier: .gregorian).component(.month, from: Date())
     @State private var showImporter = false
     @State private var importMode: ImportMode = .bindFolder
     @State private var showUnbindConfirmation = false
@@ -212,8 +228,60 @@ struct BackupCenterView: View {
 
                             Divider().padding(.leading, 14).opacity(0.55)
 
+                            VStack(spacing: 8) {
+                                HStack {
+                                    Label("CSV 导出范围", systemImage: "calendar")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Picker("CSV 导出范围", selection: $csvScope) {
+                                        ForEach(CSVExportScope.allCases) { item in
+                                            Text(item.label).tag(item)
+                                        }
+                                    }
+                                    .pickerStyle(.segmented)
+                                    .frame(width: 170)
+                                }
+
+                                if csvScope == .specificMonth {
+                                    HStack {
+                                        Button {
+                                            shiftCSVMonth(by: -1)
+                                        } label: {
+                                            Image(systemName: "chevron.left")
+                                                .font(.caption.weight(.semibold))
+                                                .frame(width: 28, height: 28)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+
+                                        Spacer()
+                                        Text("\(String(csvYear))年\(csvMonth)月")
+                                            .font(.subheadline.weight(.semibold))
+                                            .monospacedDigit()
+                                        Spacer()
+
+                                        Button {
+                                            shiftCSVMonth(by: 1)
+                                        } label: {
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .frame(width: 28, height: 28)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+
+                            Divider().padding(.leading, 14).opacity(0.55)
+
                             backupActionRow(
-                                title: "全量 CSV 导出（免费永久开放）",
+                                title: csvScope == .allTime
+                                    ? "全量 CSV 导出（含消费意图与复盘结论）"
+                                    : "导出 \(String(csvYear))年\(csvMonth)月 CSV",
                                 systemImage: "tablecells",
                                 tint: income
                             ) {
@@ -234,7 +302,7 @@ struct BackupCenterView: View {
                         }
                         .cardContainerStyle(padding: 0, cornerRadius: 22)
 
-                        Text("CSV 导出当前活动账本的人类可读流水明细（UTF-8 BOM，兼容 Excel/Numbers）；JSON 完整导出拆单、退款冲减、报销关联与工资记录。")
+                        Text("CSV 导出当前活动账本流水明细（含消费意图与 7 天复盘结论，UTF-8 BOM 兼容 Excel/Numbers）；JSON 完整导出拆单、退款冲减、报销关联与工资记录。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
@@ -419,9 +487,27 @@ struct BackupCenterView: View {
             let dateTag = Self.compactDateTag()
             switch format {
             case .csv:
-                let data = try BackupService.exportCSV(db: environment.databaseManager, ledgerID: ledgerID)
+                let bounds: (fromMs: Int64, toMs: Int64)?
+                if csvScope == .specificMonth {
+                    let cal = Calendar(identifier: .gregorian)
+                    let start = cal.date(from: DateComponents(year: csvYear, month: csvMonth, day: 1)) ?? Date()
+                    let next = cal.date(byAdding: .month, value: 1, to: start) ?? start
+                    let fromMs = Int64((start.timeIntervalSince1970 * 1000).rounded())
+                    let endExclusive = Int64((next.timeIntervalSince1970 * 1000).rounded())
+                    bounds = (fromMs, max(fromMs, endExclusive - 1))
+                } else {
+                    bounds = nil
+                }
+                let data = try BackupService.exportCSV(
+                    db: environment.databaseManager,
+                    ledgerID: ledgerID,
+                    fromMs: bounds?.fromMs,
+                    toMs: bounds?.toMs
+                )
                 exportContentType = .commaSeparatedText
-                exportFilename = "jizhang-\(dateTag)"
+                exportFilename = csvScope == .specificMonth
+                    ? String(format: "jizhang-%04d-%02d", csvYear, csvMonth)
+                    : "jizhang-\(dateTag)"
                 exportDocument = ExportItemDocument(data: data)
             case .json:
                 let data = try BackupService.exportJSON(db: environment.databaseManager, ledgerID: ledgerID)
@@ -436,6 +522,15 @@ struct BackupCenterView: View {
             exportDocument = nil
             statusMessage = nil
             errorMessage = friendlyAppError(error)
+        }
+    }
+
+    private func shiftCSVMonth(by delta: Int) {
+        let cal = Calendar(identifier: .gregorian)
+        if let date = cal.date(from: DateComponents(year: csvYear, month: csvMonth + delta, day: 1)) {
+            let comps = cal.dateComponents([.year, .month], from: date)
+            csvYear = comps.year ?? csvYear
+            csvMonth = comps.month ?? csvMonth
         }
     }
 

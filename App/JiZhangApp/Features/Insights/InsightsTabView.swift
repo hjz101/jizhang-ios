@@ -16,6 +16,9 @@ struct InsightsTabView: View {
     @State private var categoryBreakdown: [CategorySpendItem] = []
     @State private var dailyHeatmap: [DailySpendPoint] = []
     @State private var budgetPace: BudgetPace?
+    @State private var categoryBudgetPaces: [CategoryBudgetPace] = []
+    @State private var expenseCategories: [LedgerCore.Category] = []
+    @State private var intentBreakdown: [SpendIntentBreakdownItem] = []
     @State private var investmentPnL: InvestmentPnLSummary?
     @State private var annualCompensation: AnnualCompensationSummary?
     @State private var upcomingBills: [UpcomingRecurringBill] = []
@@ -27,7 +30,14 @@ struct InsightsTabView: View {
 
     @State private var selectedDay: DailySpendPoint?
     @State private var showBudgetEditor = false
+    @State private var editingCategoryBudget: CategoryBudgetEditorContext?
     @State private var errorMessage: String?
+
+    private struct CategoryBudgetEditorContext: Identifiable {
+        let id = UUID()
+        let existingBudget: Budget?
+        let preselectedCategoryID: UUID?
+    }
 
     private static let gregorianCalendar = Calendar(identifier: .gregorian)
     private static let weekdayHeaders = ["日", "一", "二", "三", "四", "五", "六"]
@@ -76,6 +86,10 @@ struct InsightsTabView: View {
                         workHoursAllocationCard
 
                         spendReflectionOverviewCard
+
+                        if !intentBreakdown.isEmpty {
+                            spendIntentBreakdownCard
+                        }
 
                         if let errorMessage {
                             Text(errorMessage)
@@ -127,6 +141,18 @@ struct InsightsTabView: View {
                     yearMonth: selectedYearMonth,
                     currencyCode: currencyCode,
                     existingBudget: budgetPace?.budget
+                ) {
+                    loadData()
+                }
+            }
+            .sheet(item: $editingCategoryBudget) { ctx in
+                CategoryBudgetEditorSheet(
+                    ledgerID: activeLedger?.id ?? environment.activeLedgerID,
+                    yearMonth: selectedYearMonth,
+                    currencyCode: currencyCode,
+                    categories: expenseCategories,
+                    existingBudget: ctx.existingBudget,
+                    preselectedCategoryID: ctx.preselectedCategoryID
                 ) {
                     loadData()
                 }
@@ -324,6 +350,83 @@ struct InsightsTabView: View {
             }
         }
         .cardContainerStyle(padding: 16, cornerRadius: 22)
+    }
+
+    private var spendIntentBreakdownCard: some View {
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("本月消费意图占比", systemImage: "sparkles")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text("共 \(intentBreakdown.reduce(0) { $0 + $1.count }) 笔")
+                    .font(.caption2.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            GeometryReader { geometry in
+                let totalWidth = max(1, geometry.size.width)
+                HStack(spacing: 2) {
+                    ForEach(intentBreakdown) { item in
+                        let frac = max(0.02, clampedFraction(item.shareRatio))
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(intentColor(item.intent))
+                            .frame(width: max(4, totalWidth * frac))
+                    }
+                }
+            }
+            .frame(height: 10)
+            .clipShape(Capsule())
+
+            VStack(spacing: 7) {
+                ForEach(intentBreakdown) { item in
+                    let tint = intentColor(item.intent)
+                    let pct = roundedPercent(item.shareRatio)
+                    let lifeLabel: String? = workAllocation.flatMap { alloc in
+                        LifeHoursFormatter.compactLabel(
+                            amountMinor: item.amountMinor,
+                            hourlyRateMinor: alloc.hourlyRateMinor,
+                            dailyStandardMinutes: alloc.dailyStandardMinutes
+                        )
+                    }
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(tint)
+                            .frame(width: 8, height: 8)
+                        Text(item.label)
+                            .font(.caption.weight(.semibold))
+                        Text("\(item.count) 笔 · \(pct)%")
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(Money.format(item.amountMinor, currencyCode: currencyCode))
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
+                            if let lifeLabel {
+                                Text("⏱ \(lifeLabel)")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .cardContainerStyle(padding: 16, cornerRadius: 22)
+    }
+
+    private func intentColor(_ intent: SpendIntent?) -> Color {
+        switch intent {
+        case .essential: .blue
+        case .joy: .purple
+        case .impulse: .orange
+        case .social: .pink
+        case nil: .secondary
+        }
     }
 
     private func summaryCard(_ summary: MonthlySummary) -> some View {
@@ -1022,12 +1125,24 @@ struct InsightsTabView: View {
                 Text("月度预算节奏")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Button(budgetPace == nil ? "设置预算" : "修改预算") {
-                    showBudgetEditor = true
+                HStack(spacing: 6) {
+                    Button("+ 分类预算") {
+                        editingCategoryBudget = CategoryBudgetEditorContext(
+                            existingBudget: nil,
+                            preselectedCategoryID: nil
+                        )
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+
+                    Button(budgetPace == nil ? "设总预算" : "改总预算") {
+                        showBudgetEditor = true
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
                 }
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
             }
 
             if let pace = budgetPace {
@@ -1091,6 +1206,78 @@ struct InsightsTabView: View {
                 Text("尚未设置月度总预算，点击右上角即可配置。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+            }
+
+            if !categoryBudgetPaces.isEmpty {
+                Divider().opacity(0.55)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("分类预算（\(categoryBudgetPaces.count) 项）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    ForEach(categoryBudgetPaces) { item in
+                        let spentPct = roundedPercent(item.spentRatio)
+                        let elapsedPct = roundedPercent(item.elapsedMonthRatio)
+                        let frac = clampedFraction(item.spentRatio)
+                        let barColor: Color = item.remainingMinor < 0 ? .red : (spentPct > elapsedPct + 10 ? .orange : LedgerTheme.color(for: item.colorToken))
+                        Button {
+                            editingCategoryBudget = CategoryBudgetEditorContext(
+                                existingBudget: item.budget,
+                                preselectedCategoryID: item.categoryID
+                            )
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: item.icon ?? "tag.fill")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(LedgerTheme.color(for: item.colorToken))
+                                        .frame(width: 24, height: 24)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(LedgerTheme.color(for: item.colorToken).opacity(0.14))
+                                        )
+                                    Text(item.categoryName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Text(
+                                        item.remainingMinor >= 0
+                                            ? "剩 \(Money.format(item.remainingMinor, currencyCode: currencyCode))"
+                                            : "超 \(Money.format(Int64(clamping: item.remainingMinor.magnitude), currencyCode: currencyCode))"
+                                    )
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(item.remainingMinor < 0 ? .red : .secondary)
+                                }
+
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(Color.primary.opacity(0.08)).frame(height: 7)
+                                        Capsule()
+                                            .fill(barColor)
+                                            .frame(width: max(geo.size.width * frac, frac > 0 ? 6 : 0), height: 7)
+                                    }
+                                }
+                                .frame(height: 7)
+
+                                HStack {
+                                    Text("\(Money.format(item.spentMinor, currencyCode: currencyCode)) / \(Money.format(item.limitMinor, currencyCode: currencyCode))")
+                                        .font(.caption2)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(spentPct)%")
+                                        .font(.caption2.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(item.remainingMinor < 0 ? .red : .secondary)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
         }
         .cardContainerStyle(padding: 16)
@@ -1241,6 +1428,24 @@ struct InsightsTabView: View {
                 year: selectedYear,
                 month: selectedMonth,
                 referenceDate: Date(),
+                refundMode: refundMode
+            )
+            categoryBudgetPaces = try environment.insightsService.categoryBudgetPaces(
+                ledgerID: ledgerID,
+                year: selectedYear,
+                month: selectedMonth,
+                referenceDate: Date(),
+                refundMode: refundMode
+            )
+            expenseCategories = try environment.ledgerRepository.listCategories(
+                ledgerID: ledgerID,
+                direction: .expense,
+                includeDeleted: false
+            )
+            intentBreakdown = try environment.insightsService.spendIntentBreakdown(
+                ledgerID: ledgerID,
+                year: selectedYear,
+                month: selectedMonth,
                 refundMode: refundMode
             )
 
@@ -1469,6 +1674,155 @@ struct BudgetEditorSheet: View {
             let budget = Budget(
                 ledgerID: ledgerID,
                 categoryID: nil,
+                period: .monthly,
+                yearMonth: yearMonth,
+                limitMinor: limitMinor,
+                createdBy: environment.localUserID,
+                updatedBy: environment.localUserID,
+                createdAt: nowMs,
+                updatedAt: nowMs
+            )
+            try environment.budgetRepository.upsertBudget(budget, actorID: environment.localUserID)
+            environment.notifyMutation()
+            onSaved()
+            dismiss()
+        } catch {
+            errorMessage = friendlyAppError(error)
+        }
+    }
+}
+
+struct CategoryBudgetEditorSheet: View {
+    @Environment(AppEnvironment.self) private var environment
+    @Environment(\.dismiss) private var dismiss
+
+    let ledgerID: UUID
+    let yearMonth: String
+    let currencyCode: String
+    let categories: [LedgerCore.Category]
+    let existingBudget: Budget?
+    let preselectedCategoryID: UUID?
+    let onSaved: () -> Void
+
+    @State private var selectedCategoryID: UUID?
+    @State private var limitText: String
+    @State private var isConfirmingDelete = false
+    @State private var errorMessage: String?
+
+    init(
+        ledgerID: UUID,
+        yearMonth: String,
+        currencyCode: String,
+        categories: [LedgerCore.Category],
+        existingBudget: Budget?,
+        preselectedCategoryID: UUID?,
+        onSaved: @escaping () -> Void
+    ) {
+        self.ledgerID = ledgerID
+        self.yearMonth = yearMonth
+        self.currencyCode = currencyCode
+        self.categories = categories
+        self.existingBudget = existingBudget
+        self.preselectedCategoryID = preselectedCategoryID
+        self.onSaved = onSaved
+        let initialCatID = preselectedCategoryID ?? existingBudget?.categoryID ?? categories.first?.id
+        _selectedCategoryID = State(initialValue: initialCatID)
+        _limitText = State(initialValue: existingBudget.map { plainMinorString($0.limitMinor) } ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("支出分类", selection: $selectedCategoryID) {
+                        ForEach(categories) { category in
+                            let prefix = category.parentID == nil ? "" : "└ "
+                            Text("\(prefix)\(category.name)").tag(UUID?.some(category.id))
+                        }
+                    }
+                    .disabled(existingBudget != nil)
+
+                    HStack {
+                        Text("月度上限（\(currencyCode)）")
+                        Spacer()
+                        TextField("如 1500.00", text: $limitText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(maxWidth: 140)
+                    }
+                } header: {
+                    Text("\(yearMonth) 分类月度预算")
+                } footer: {
+                    Text("设置一级分类预算时，会自动汇总其下所有二级子分类净支出，并在后续月份自动沿用。")
+                }
+
+                if existingBudget != nil {
+                    Section {
+                        Button(role: .destructive) {
+                            isConfirmingDelete = true
+                        } label: {
+                            Text("删除该分类预算")
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle(existingBudget == nil ? "新增分类预算" : "编辑分类预算")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { save() }
+                        .fontWeight(.semibold)
+                }
+            }
+            .alert("确认删除分类预算", isPresented: $isConfirmingDelete) {
+                Button("取消", role: .cancel) {}
+                Button("删除", role: .destructive) { deleteExisting() }
+            } message: {
+                Text("删除后该分类不再进行月度超支预警。")
+            }
+        }
+    }
+
+    private func deleteExisting() {
+        guard let existingBudget else { return }
+        do {
+            try environment.budgetRepository.deleteBudget(id: existingBudget.id, actorID: environment.localUserID)
+            environment.notifyMutation()
+            onSaved()
+            dismiss()
+        } catch {
+            errorMessage = friendlyAppError(error)
+        }
+    }
+
+    private func save() {
+        guard let categoryID = selectedCategoryID else {
+            errorMessage = "请选择支出分类"
+            return
+        }
+        let trimmed = limitText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let limitMinor = try? Money.parseMinorUnits(trimmed), limitMinor > 0 else {
+            errorMessage = "请输入大于 0 的预算金额"
+            return
+        }
+        do {
+            let nowMs = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let budget = Budget(
+                ledgerID: ledgerID,
+                categoryID: categoryID,
                 period: .monthly,
                 yearMonth: yearMonth,
                 limitMinor: limitMinor,

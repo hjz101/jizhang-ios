@@ -217,17 +217,11 @@ final class WorkNotificationScheduler: NSObject, UNUserNotificationCenterDelegat
                let allTxs = try? txRepo.fetchLedgerTransactions(ledgerID: ledgerID, fromMs: nil, toMs: nil) {
                 let rawTxs = allTxs.map(\.transaction)
                 for snap in snapshots where snap.account.type == .creditCard && scheduledCount < 20 {
-                    guard let statementDay = snap.account.statementDay,
-                          let dueRule = snap.account.dueRule else { continue }
-                    let cardTxs = rawTxs.filter {
-                        $0.accountID == snap.account.id || $0.counterpartyAccountID == snap.account.id
-                    }
-                    guard let cycle = try? CreditCardCycleCalculator.computeCycle(
+                    guard let cycle = try? CreditCardCycleCalculator.summarize(
                         account: snap.account,
-                        statementDay: statementDay,
-                        dueRule: dueRule,
-                        transactions: cardTxs,
-                        asOfDate: now
+                        transactions: rawTxs,
+                        referenceDate: now,
+                        calendar: cal
                     ),
                           cycle.statementBalanceMinor > 0,
                           cycle.daysUntilDue > 0 else {

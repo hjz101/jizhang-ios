@@ -176,8 +176,8 @@ struct AccountTransactionsView: View {
             AccountFormSheet(
                 ledgerID: account.ledgerID,
                 currencyCode: account.currencyCode,
-                existingAccount: account,
-                nextSortOrder: account.sortOrder
+                nextSortOrder: account.sortOrder,
+                editingAccount: account
             ) {
                 loadData()
             }
@@ -316,23 +316,15 @@ struct AccountTransactionsView: View {
             accountsByID = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.account.id, $0.account) })
             if let fresh = snapshots.first(where: { $0.account.id == account.id }) {
                 snapshot = fresh
-                if fresh.account.type == .creditCard,
-                   let statementDay = fresh.account.statementDay,
-                   let dueRule = fresh.account.dueRule {
-                    let allTxs = try environment.transactionRepository.fetchLedgerTransactions(
-                        ledgerID: ledgerID,
-                        fromMs: nil,
-                        toMs: nil
-                    )
-                    let accountTxs = allTxs.map(\.transaction).filter {
-                        $0.accountID == fresh.account.id || $0.counterpartyAccountID == fresh.account.id
-                    }
-                    creditCycle = try? CreditCardCycleCalculator.computeCycle(
+                if fresh.account.type == .creditCard {
+                    let allTxs = try environment.transactionRepository
+                        .fetchLedgerTransactions(ledgerID: ledgerID, fromMs: nil, toMs: nil)
+                        .map(\.transaction)
+                    creditCycle = try? CreditCardCycleCalculator.summarize(
                         account: fresh.account,
-                        statementDay: statementDay,
-                        dueRule: dueRule,
-                        transactions: accountTxs,
-                        asOfDate: Date()
+                        transactions: allTxs,
+                        referenceDate: Date(),
+                        calendar: Self.gregorianCalendar
                     )
                 }
             }
